@@ -8,7 +8,7 @@ const requests = (calls: URL[], path: string) => calls.filter((u) => u.pathname 
 const pwned = (page: Page) => page.evaluate(() => (window as unknown as { pwned?: boolean }).pwned);
 
 test.describe('files', () => {
-	test('browses folders with sizes, LFS markers, breadcrumbs and an opaque load-more link', async ({
+	test('browses folders with sizes, LFS and Xet markers, breadcrumbs and an opaque load-more link', async ({
 		page
 	}) => {
 		const calls = await mockFilesHub(page);
@@ -20,7 +20,8 @@ test.describe('files', () => {
 		const table = page.getByRole('table', { name: 'Files' });
 		await expect(table.getByRole('row', { name: /config\.json/ })).toContainText('665 B');
 		const weights = table.getByRole('row', { name: /model\.safetensors/ });
-		await expect(weights).toContainText('LFS');
+		// Xet-backed on huggingface.co, so marked Xet rather than LFS.
+		await expect(weights.getByTestId('xet-badge')).toHaveText('Xet');
 		await expect(weights).toContainText('548 MB');
 		await expect(weights).toContainText('Fixture: adding safetensors variant (#1)');
 		await expect(table.getByRole('link', { name: 'assets' })).toHaveAttribute(
@@ -157,6 +158,89 @@ test.describe('files', () => {
 		await page.goto(`${base}/tree/main`);
 		await expect(page.getByRole('alert')).toContainText('502');
 		await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+	});
+
+	test('marks LFS files stored in Xet and follows a mirror download to completion', async ({
+		page
+	}) => {
+		await mockFilesHub(page);
+		const lfs = (oid: string, size: number) => ({ oid: oid.repeat(64), size, pointerSize: 134 });
+		const entry = (path: string, extra: Record<string, unknown>) => ({
+			type: 'file',
+			oid: 'f'.repeat(40),
+			path,
+			size: (extra.lfs as { size: number }).size,
+			...extra
+		});
+		const size = 200_000_000;
+		await page.route(
+			(url) => url.pathname === `/api/models/${REPO}/tree/main`,
+			(route) =>
+				route.fulfill({
+					contentType: 'application/json',
+					body: JSON.stringify([
+						entry('stored.safetensors', { lfs: lfs('a', size), xetHash: 'x'.repeat(64) }),
+						entry('fetching.bin', { lfs: lfs('b', size), downloaded: 50_000_000 }),
+						entry('untouched.bin', { lfs: lfs('c', size), downloaded: 0 }),
+						entry('plain.bin', { lfs: lfs('d', size) })
+					])
+				})
+		);
+		// The download finishes over three polls: more bytes, all bytes (storing), stored in Xet.
+		const replies = [
+			{ downloaded: 150_000_000 },
+			{ downloaded: size },
+			{ xetHash: 'y'.repeat(64) }
+		];
+		const asked: string[][] = [];
+		await page.route(`**/api/models/${REPO}/paths-info/main`, (route) => {
+			const { paths } = route.request().postDataJSON() as { paths: string[] };
+			asked.push(paths);
+			const reply = replies[Math.min(asked.length - 1, replies.length - 1)];
+			return route.fulfill({
+				contentType: 'application/json',
+				body: JSON.stringify([entry('fetching.bin', { lfs: lfs('b', size), ...reply })])
+			});
+		});
+
+		await page.goto(`${base}/tree/main`);
+		const table = page.getByRole('table', { name: 'Files' });
+		const row = (name: string) =>
+			table.getByRole('row', { name: new RegExp(name.replace('.', '\\.')) });
+		await expect(row('stored.safetensors').getByTestId('xet-badge')).toHaveText('Xet');
+		await expect(row('stored.safetensors').getByRole('progressbar')).toHaveCount(0);
+		await expect(row('plain.bin')).toContainText('LFS');
+		await expect(row('plain.bin').getByRole('progressbar')).toHaveCount(0);
+		await expect(row('untouched.bin').getByRole('progressbar')).toHaveAttribute(
+			'aria-valuenow',
+			'0'
+		);
+		await expect(row('untouched.bin').getByTestId('lfs-progress')).toHaveAttribute(
+			'title',
+			'untouched.bin is not downloaded from the mirror source yet; it is fetched on first read'
+		);
+
+		const bar = row('fetching.bin').getByRole('progressbar');
+		await expect(bar).toHaveAttribute('aria-valuenow', '25');
+		await expect(bar).toHaveAttribute('aria-valuenow', '75');
+		await expect(row('fetching.bin').getByTestId('lfs-progress')).toHaveAttribute(
+			'title',
+			'fetching.bin is downloaded and being stored in Xet'
+		);
+		await expect(row('fetching.bin').getByTestId('xet-badge')).toBeVisible();
+		await expect(bar).toHaveCount(0);
+		// Only the download in flight is polled, and polling stops once it is stored.
+		expect(asked.every((paths) => paths.length === 1 && paths[0] === 'fetching.bin')).toBe(true);
+		const polls = asked.length;
+		await page.waitForTimeout(2500);
+		expect(asked.length).toBe(polls);
+
+		await page.setViewportSize({ width: 390, height: 800 });
+		expect(
+			await page.evaluate(
+				() => document.documentElement.scrollWidth - document.documentElement.clientWidth
+			)
+		).toBe(0);
 	});
 
 	test('fits narrow screens without horizontal page overflow', async ({ page }) => {

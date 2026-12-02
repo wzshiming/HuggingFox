@@ -66,7 +66,7 @@ func parseFlags(args []string, lookupEnv func(string) (string, bool)) (hubserver
 	fs.IntVar(&cfg.ProxyUploadConcurrencyPerFile, "proxy-upload-concurrency-per-file", cfg.ProxyUploadConcurrencyPerFile, "Concurrent uploads per file pushed to the push mirror; 0 or less uses the xet default")
 	fs.IntVar(&cfg.ProxyMaxConcurrentIngests, "proxy-max-concurrent-ingests", cfg.ProxyMaxConcurrentIngests, "Files ingested from the pull mirror at once; 0 or less uses the xet default")
 	fs.IntVar(&cfg.ProxyPrefetchConcurrency, "proxy-prefetch-concurrency", cfg.ProxyPrefetchConcurrency, "LFS objects a full-policy pull prefetches at once")
-	fs.StringVar(&cfg.ProxyPullPolicy, "proxy-pull-policy", cfg.ProxyPullPolicy, "LFS objects a pull downloads: full prefetches every object at the ref tips; on-demand waits for the first read")
+	fs.StringVar(&cfg.ProxyPullPolicy, "proxy-pull-policy", cfg.ProxyPullPolicy, "LFS objects a pull downloads: on-demand fetches an object on its first read; full prefetches every object at the ref tips after each pull")
 	fs.Int64Var(&cfg.ProxyDownloadCacheSize, "proxy-download-cache-size", cfg.ProxyDownloadCacheSize, "Maximum bytes of the download chunk cache; 0 or less is unbounded")
 	fs.Int64Var(&cfg.ProxyUploadCacheSize, "proxy-upload-cache-size", cfg.ProxyUploadCacheSize, "Maximum bytes of the upload chunk location cache; 0 or less is unbounded")
 	fs.IntVar(&cfg.ReconstructionMinTerms, "reconstruction-min-terms", cfg.ReconstructionMinTerms, "Split large xet reconstruction terms until a response has this many; 0 disables splitting")

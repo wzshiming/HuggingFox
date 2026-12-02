@@ -547,7 +547,7 @@ func TestDefaultConfigMatchesUpstreamDefaultsExceptSignKey(t *testing.T) {
 		t.Errorf("defaults: %+v", cfg)
 	}
 	if cfg.ProxyCacheTTL != time.Minute || cfg.ProxyDownloadConcurrencyPerFile != 4 || cfg.ProxyUploadConcurrencyPerFile != 4 ||
-		cfg.ProxyMaxConcurrentIngests != 16 || cfg.ProxyPrefetchConcurrency != 1 || cfg.ProxyPullPolicy != "full" ||
+		cfg.ProxyMaxConcurrentIngests != 16 || cfg.ProxyPrefetchConcurrency != 1 || cfg.ProxyPullPolicy != "on-demand" ||
 		cfg.ProxyDownloadCacheSize != 10_000_000_000 || cfg.ProxyUploadCacheSize != 1_000_000_000 ||
 		cfg.ReconstructionMinTerms != 16 || cfg.ReconstructionMinTermBytes != 1<<20 {
 		t.Errorf("proxy defaults: %+v", cfg)

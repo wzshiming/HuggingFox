@@ -24,6 +24,7 @@
 	import LoadError from '$lib/components/LoadError.svelte';
 	import RefSelector from '$lib/components/RefSelector.svelte';
 	import { parentOf, sortEntries } from '$lib/files/kind';
+	import { inFlight, lfsState } from '$lib/files/lfs';
 	import { formatBytes, formatDate, formatRelative } from '$lib/format';
 	import * as m from '$lib/paraglide/messages.js';
 	import { createQuery } from '$lib/query.svelte';
@@ -56,7 +57,54 @@
 		moreError = undefined;
 	});
 	const pages = $derived(tree.data ? [tree.data, ...extra] : []);
-	const items = $derived(sortEntries(pages.flatMap((p) => p.items)));
+	// Mirror downloads move on while the list is open: newer xetHash/downloaded values by path.
+	let updates = $state.raw<Record<string, Pick<TreeEntry, 'xetHash' | 'downloaded'>>>({});
+	// Paths whose download was started from this page, polled even before their first bytes land.
+	let started = $state.raw<string[]>([]);
+	let pollRound = $state(0);
+	$effect(() => {
+		void tree.data;
+		updates = {};
+		started = [];
+	});
+	const items = $derived(
+		sortEntries(pages.flatMap((p) => p.items)).map((e) =>
+			updates[e.path] ? { ...e, ...updates[e.path] } : e
+		)
+	);
+	const polled = $derived(
+		items
+			.filter((e) => {
+				const state = lfsState(e);
+				return inFlight(state) || (state?.kind === 'pending' && started.includes(e.path));
+			})
+			.map((e) => e.path)
+			.slice(0, 100)
+	);
+	$effect(() => {
+		void pollRound;
+		if (!target || polled.length === 0) return;
+		const { type, id } = repo;
+		const { rev } = target;
+		const paths = polled;
+		const controller = new AbortController();
+		const timer = setTimeout(async () => {
+			try {
+				const infos = await hub.pathsInfo(type, id, rev, paths, {}, { signal: controller.signal });
+				const next = { ...updates };
+				for (const info of infos as TreeEntry[]) {
+					next[info.path] = { xetHash: info.xetHash, downloaded: info.downloaded };
+				}
+				updates = next;
+			} catch {
+				if (!controller.signal.aborted) pollRound++;
+			}
+		}, 2000);
+		return () => {
+			controller.abort();
+			clearTimeout(timer);
+		};
+	});
 	const next = $derived(pages.at(-1)?.next ?? null);
 	const capped = $derived(next !== null && pages.length >= MAX_PAGES);
 
@@ -212,6 +260,7 @@
 					{/if}
 					{#each items as entry (entry.path)}
 						{@const dir = entry.type === 'directory'}
+						{@const lfs = lfsState(entry)}
 						{@const href = dir
 							? treePagePath(repo.type, repo.id, target.rev, entry.path)
 							: blobPagePath(repo.type, repo.id, target.rev, entry.path)}
@@ -230,7 +279,13 @@
 									<a {href} class="truncate hover:underline" class:font-semibold={dir}
 										>{name(entry.path)}</a
 									>
-									{#if entry.lfs}
+									{#if lfs?.kind === 'xet'}
+										<span
+											class="flex-none rounded border border-indigo-200 px-1 text-[10px] font-semibold text-indigo-600 dark:border-indigo-800 dark:text-indigo-300"
+											title={m.files_xet()}
+											data-testid="xet-badge">Xet</span
+										>
+									{:else if lfs}
 										<span
 											class="flex-none rounded border border-gray-200 px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-700"
 											>LFS</span
@@ -240,8 +295,44 @@
 							</td>
 							<td class="px-2 py-1.5 text-right text-gray-500 whitespace-nowrap">
 								{#if !dir}
+									{#if lfs?.kind === 'pending'}
+										{@const label =
+											lfs.downloaded === 0
+												? m.files_lfs_not_downloaded({ file: name(entry.path) })
+												: lfs.downloaded >= lfs.size
+													? m.files_lfs_storing({ file: name(entry.path) })
+													: m.files_lfs_progress({
+															file: name(entry.path),
+															done: formatBytes(lfs.downloaded),
+															total: formatBytes(lfs.size)
+														})}
+										<span
+											class="mr-1 inline-flex items-center gap-1 align-middle"
+											title={label}
+											data-testid="lfs-progress"
+										>
+											<span
+												class="block h-1.5 w-10 overflow-hidden rounded-full bg-gray-200 sm:w-16 dark:bg-gray-700"
+												role="progressbar"
+												aria-label={label}
+												aria-valuemin={0}
+												aria-valuemax={100}
+												aria-valuenow={lfs.percent}
+											>
+												<span
+													class="block h-full rounded-full bg-blue-500 transition-[width]"
+													style:width="{lfs.percent}%"
+												></span>
+											</span>
+											<span class="text-xs tabular-nums">{lfs.percent}%</span>
+										</span>
+									{/if}
 									{#if typeof entry.size === 'number'}{formatBytes(entry.size)}{/if}
 									<a
+										onclick={() => {
+											if (lfs?.kind === 'pending' && !started.includes(entry.path))
+												started = [...started, entry.path];
+										}}
 										href={downloadPath(repo.type, repo.id, target.rev, entry.path)}
 										class="ml-1 inline-flex align-middle text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
 										aria-label="{m.files_download()} {name(entry.path)}"

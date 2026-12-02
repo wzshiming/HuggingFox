@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +48,7 @@ type Server struct {
 
 func New(ctx context.Context, cfg Config, webFS fs.FS) (*Server, error) {
 	if cfg.ProxyPullPolicy == "" {
-		cfg.ProxyPullPolicy = string(mirror.PullFull)
+		cfg.ProxyPullPolicy = string(mirror.PullOnDemand)
 	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -156,7 +157,7 @@ func newHTTPHandler(st *storage.Storage, m *mirror.Mirror, auth *authenticate.Au
 		backendhttp.WithPreReceiveHookFunc(h.preReceive),
 		backendhttp.WithPostReceiveHookFunc(h.postReceive),
 	)
-	var api http.Handler = hub.New(hub.Options{Storage: st, Authorize: h.authorize, PreOpen: h.preOpen, Next: git})
+	var api http.Handler = hub.New(hub.Options{Storage: st, Authorize: h.authorize, PreOpen: h.preOpen, ObjectStatus: objectStatus(m, st.XETSpoolDir()), Next: git})
 	if sm != nil {
 		api = sm.Handler(api)
 	}
@@ -439,4 +440,43 @@ func newSpaces(ctx context.Context, cfg Config, hubHandler http.Handler) (*space
 	}
 	slog.InfoContext(ctx, "Spaces enabled", "docker", cfg.SpacesDocker, "network", cmp.Or(scfg.Network, "bridge"), "hub", scfg.HubURL, "apps", cfg.SpacesURLTemplate, "mounts", scfg.HFMount != "")
 	return m, nil
+}
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// objectStatus reports LFS content from xet storage once stored, and for a pull mirror's repository
+// the bytes its download has spooled so far.
+func objectStatus(m *mirror.Mirror, spoolDir string) hub.ObjectStatusFunc {
+	return func(ctx context.Context, repoName, oid string) hub.ObjectStatus {
+		if h := m.FileHash(ctx, oid); h != "" {
+			return hub.ObjectStatus{XetHash: h}
+		}
+		if src, err := m.IsMirrorSource(ctx, repoName); err != nil || !src {
+			return hub.ObjectStatus{}
+		}
+		return hub.ObjectStatus{Pending: true, Downloaded: spooledBytes(spoolDir, oid)}
+	}
+}
+
+// spooledBytes reads a download's progress off the xet mirror's spool: a download whose upstream ETag is
+// the content's SHA-256 (as for LFS on huggingface.co) spools to <origin>-<sha256>.spool, which grows as
+// bytes land and is removed once the content is stored. Small downloads stay in memory and read as 0.
+func spooledBytes(dir, oid string) int64 {
+	if !sha256Hex.MatchString(oid) {
+		return 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	var n int64
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), "-"+oid+".spool") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			n = max(n, fi.Size())
+		}
+	}
+	return n
 }

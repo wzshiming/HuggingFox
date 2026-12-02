@@ -64,7 +64,7 @@ func DefaultConfig() Config {
 		ProxyUploadConcurrencyPerFile:   4,
 		ProxyMaxConcurrentIngests:       16,
 		ProxyPrefetchConcurrency:        1,
-		ProxyPullPolicy:                 string(mirror.PullFull),
+		ProxyPullPolicy:                 string(mirror.PullOnDemand),
 		ProxyDownloadCacheSize:          xetdownload.DefaultCacheSize,
 		ProxyUploadCacheSize:            xetupload.DefaultCacheSize,
 		ReconstructionMinTerms:          16,

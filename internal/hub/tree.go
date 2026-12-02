@@ -68,6 +68,7 @@ func (h *Handler) handleTree(w http.ResponseWriter, r *http.Request) {
 		respond(w, fmt.Errorf("failed to read %q at %q: %v", t.name, t.rev, err), http.StatusInternalServerError)
 		return
 	}
+	h.annotate(r.Context(), t.name, out)
 	respond(w, out, http.StatusOK)
 }
 

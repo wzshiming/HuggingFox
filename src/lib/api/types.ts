@@ -9,7 +9,8 @@ type Sparse<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 // Derived from the checked-in HF OpenAPI subset (pnpm gen:api).
 type TreeEntrySpec = GetOk<'/api/models/{namespace}/{repo}/tree/{rev}/{path}'>[number];
-export type TreeEntry = TreeEntrySpec & { path: string };
+// downloaded: hub extension, bytes a pull mirror fetched so far of LFS content not yet in Xet storage.
+export type TreeEntry = TreeEntrySpec & { path: string; downloaded?: number };
 export type RepoRefs = GetOk<'/api/models/{namespace}/{repo}/refs'>;
 export type RefEntry = RepoRefs['branches'][number];
 type CommitSpec = GetOk<'/api/models/{namespace}/{repo}/commits/{rev}'>[number];

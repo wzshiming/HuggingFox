@@ -40,12 +40,15 @@ type lastCommitInfo struct {
 }
 
 type pathInfo struct {
-	Type       repository.EntryType `json:"type"`
-	OID        string               `json:"oid"`
-	Path       string               `json:"path"`
-	Size       int64                `json:"size"`
-	LFS        *lfsInfo             `json:"lfs,omitempty"`
-	LastCommit *lastCommitInfo      `json:"lastCommit,omitempty"`
+	Type    repository.EntryType `json:"type"`
+	OID     string               `json:"oid"`
+	Path    string               `json:"path"`
+	Size    int64                `json:"size"`
+	LFS     *lfsInfo             `json:"lfs,omitempty"`
+	XetHash string               `json:"xetHash,omitempty"`
+	// Downloaded is a hub extension: bytes a pull mirror fetched so far of LFS content it has not stored yet.
+	Downloaded *int64          `json:"downloaded,omitempty"`
+	LastCommit *lastCommitInfo `json:"lastCommit,omitempty"`
 }
 
 // The web client posts JSON; huggingface_hub posts a form body.
@@ -160,6 +163,7 @@ func (h *Handler) handlePathsInfo(w http.ResponseWriter, r *http.Request) {
 			out = append(out, info)
 		}
 	}
+	h.annotate(r.Context(), t.name, out)
 	respond(w, out, http.StatusOK)
 }
 

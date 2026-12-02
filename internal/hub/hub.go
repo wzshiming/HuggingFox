@@ -20,7 +20,9 @@ type Options struct {
 	Storage   *storage.Storage
 	Authorize AuthorizeFunc
 	PreOpen   func(ctx context.Context, repoName string, write bool) error
-	Next      http.Handler
+	// ObjectStatus, when set, adds xetHash and mirror download progress to LFS entries.
+	ObjectStatus ObjectStatusFunc
+	Next         http.Handler
 }
 
 type Handler struct {
