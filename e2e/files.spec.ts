@@ -243,6 +243,66 @@ test.describe('files', () => {
 		).toBe(0);
 	});
 
+	test('shows the repository size and queues mirrored files on the hub', async ({ page }) => {
+		await mockFilesHub(page);
+		await page.addInitScript(() => localStorage.setItem('hfx.token', 'hf_good'));
+		await page.route(`**/api/models/${REPO}/storage`, (route) =>
+			route.fulfill({
+				contentType: 'application/json',
+				body: JSON.stringify({
+					type: 'model',
+					id: REPO,
+					mirror: true,
+					git: 2_000_000,
+					lfs: { count: 3, bytes: 1_200_000_000 },
+					stored: { count: 1, bytes: 400_000_000 },
+					exclusive: 400_000_000
+				})
+			})
+		);
+		const lfs = { oid: 'b'.repeat(64), size: 1000, pointerSize: 134 };
+		await page.route(
+			(url) => url.pathname === `/api/models/${REPO}/tree/main`,
+			(route) =>
+				route.fulfill({
+					contentType: 'application/json',
+					body: JSON.stringify([
+						{
+							type: 'file',
+							oid: 'f'.repeat(40),
+							path: 'pending.bin',
+							size: 1000,
+							lfs,
+							downloaded: 0
+						}
+					])
+				})
+		);
+		const posted: unknown[] = [];
+		await page.route('**/api/hub/downloads', (route) => {
+			posted.push(route.request().postDataJSON());
+			return route.fulfill({
+				contentType: 'application/json',
+				body: JSON.stringify({ added: [{ id: 'j1', path: 'pending.bin' }] })
+			});
+		});
+
+		await page.goto(`${base}/tree/main`);
+		const size = page.getByTestId('repo-size');
+		await expect(size).toContainText('1.2 GB');
+		await expect(size).toContainText('402 MB here');
+		await page.getByRole('button', { name: 'Download to hub' }).click();
+		await expect(page.getByRole('status')).toContainText('1 files added to the download queue.');
+		await expect(page.getByRole('link', { name: 'Open downloads' })).toHaveAttribute(
+			'href',
+			'/settings/downloads'
+		);
+		expect(posted).toEqual([{ type: 'model', id: REPO, revision: 'main', paths: [] }]);
+
+		await page.goto(base);
+		await expect(page.getByTestId('repo-storage')).toContainText('Stored here: 1 files, 400 MB');
+	});
+
 	test('fits narrow screens without horizontal page overflow', async ({ page }) => {
 		await mockFilesHub(page);
 		await page.setViewportSize({ width: 390, height: 844 });

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Box from '@lucide/svelte/icons/box';
+	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import Heart from '@lucide/svelte/icons/heart';
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import Lock from '@lucide/svelte/icons/lock';
@@ -10,7 +11,7 @@
 	import { auth } from '$lib/auth.svelte';
 	import CopyButton from '$lib/components/CopyButton.svelte';
 	import LoadError from '$lib/components/LoadError.svelte';
-	import { formatCompact } from '$lib/format';
+	import { formatBytes, formatCompact } from '$lib/format';
 	import * as m from '$lib/paraglide/messages.js';
 	import { provideRepo } from '$lib/repo/context.svelte';
 	import { tagChips } from '$lib/repo/meta';
@@ -57,6 +58,7 @@
 			: null;
 	});
 	const Icon = $derived(icons[data.type]);
+	const size = $derived(repo.storage.data);
 </script>
 
 <svelte:head>
@@ -87,6 +89,25 @@
 					title={m.repo_likes()}
 				>
 					<Heart size={13} aria-label={m.repo_likes()} />{formatCompact(info.likes)}
+				</span>
+			{/if}
+			{#if size}
+				<span
+					class="flex items-center gap-1 rounded-md border border-gray-200 px-1.5 text-sm text-gray-600 dark:border-gray-700 dark:text-gray-300"
+					title={size.mirror
+						? m.repo_size_mirror_title({
+								total: formatBytes(size.git + size.lfs.bytes),
+								local: formatBytes(size.git + size.stored.bytes)
+							})
+						: m.repo_size_title({ total: formatBytes(size.git + size.lfs.bytes) })}
+					data-testid="repo-size"
+				>
+					<HardDrive size={13} aria-hidden="true" />{formatBytes(size.git + size.lfs.bytes)}
+					{#if size.mirror && size.stored.bytes < size.lfs.bytes}
+						<span class="text-xs text-gray-400"
+							>· {m.repo_size_local({ local: formatBytes(size.git + size.stored.bytes) })}</span
+						>
+					{/if}
 				</span>
 			{/if}
 		</h1>

@@ -5,6 +5,8 @@
 	import FilePlus from '@lucide/svelte/icons/file-plus';
 	import Folder from '@lucide/svelte/icons/folder';
 	import History from '@lucide/svelte/icons/history';
+	import HardDriveDownload from '@lucide/svelte/icons/hard-drive-download';
+	import ListPlus from '@lucide/svelte/icons/list-plus';
 	import Lock from '@lucide/svelte/icons/lock';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Upload from '@lucide/svelte/icons/upload';
@@ -22,6 +24,7 @@
 	import CommitLine from '$lib/components/CommitLine.svelte';
 	import FileBreadcrumb from '$lib/components/FileBreadcrumb.svelte';
 	import LoadError from '$lib/components/LoadError.svelte';
+	import WriteError from '$lib/components/WriteError.svelte';
 	import RefSelector from '$lib/components/RefSelector.svelte';
 	import { parentOf, sortEntries } from '$lib/files/kind';
 	import { inFlight, lfsState } from '$lib/files/lfs';
@@ -124,6 +127,32 @@
 		}
 	}
 
+	// Mirrored files not stored yet can be queued on the hub's download queue.
+	const pendingPaths = $derived(
+		items.filter((e) => lfsState(e)?.kind === 'pending').map((e) => e.path)
+	);
+	let queueing = $state(false);
+	let queueError = $state.raw<unknown>();
+	let queued = $state<string | null>(null);
+	async function enqueue(paths: string[]) {
+		if (!target || queueing) return;
+		queueing = true;
+		queueError = undefined;
+		queued = null;
+		try {
+			const { added } = await hub.enqueueDownloads(repo.type, repo.id, {
+				revision: target.rev,
+				paths
+			});
+			queued = m.files_queued({ count: String(added.length) });
+			started = [...new Set([...started, ...added.map((j) => j.path), ...paths])];
+		} catch (error) {
+			queueError = error;
+		} finally {
+			queueing = false;
+		}
+	}
+
 	const status = $derived(tree.error instanceof ApiError ? tree.error.status : null);
 	const history = $derived(latest.data?.total ?? null);
 	const name = (path: string) => path.slice(path.lastIndexOf('/') + 1);
@@ -161,6 +190,17 @@
 				? m.files_history()
 				: m.files_history_count({ count: history.toLocaleString() })}
 		</a>
+		{#if auth.user && pendingPaths.length}
+			<button
+				type="button"
+				class="flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-sm hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
+				disabled={queueing}
+				title={m.files_queue_all_title()}
+				onclick={() => enqueue(target.path ? [target.path] : [])}
+			>
+				<HardDriveDownload size={14} aria-hidden="true" />{m.files_queue_all()}
+			</button>
+		{/if}
 		{#if auth.user}
 			<div
 				class="relative"
@@ -206,6 +246,12 @@
 			</div>
 		{/if}
 	</div>
+	{#if queued}
+		<p role="status" class="mb-3 text-sm text-gray-600 dark:text-gray-300">
+			{queued} <a href="/settings/downloads" class="underline">{m.files_queue_open()}</a>
+		</p>
+	{/if}
+	{#if queueError}<div class="mb-3"><WriteError error={queueError} /></div>{/if}
 
 	{#if tree.pending}
 		<div class="space-y-2" aria-busy="true" aria-label={m.list_loading()}>
@@ -339,6 +385,18 @@
 									>
 										<Download size={14} aria-hidden="true" />
 									</a>
+									{#if auth.user && lfs?.kind === 'pending' && lfs.downloaded === 0 && !started.includes(entry.path)}
+										<button
+											type="button"
+											class="ml-0.5 inline-flex align-middle text-gray-400 hover:text-gray-700 disabled:opacity-50 dark:hover:text-gray-200"
+											disabled={queueing}
+											aria-label="{m.files_queue_one()} {name(entry.path)}"
+											title={m.files_queue_one()}
+											onclick={() => enqueue([entry.path])}
+										>
+											<ListPlus size={14} aria-hidden="true" />
+										</button>
+									{/if}
 								{/if}
 							</td>
 							<td

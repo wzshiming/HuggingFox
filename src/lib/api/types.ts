@@ -89,3 +89,102 @@ export interface RepoInfo extends RepoSummary {
 	models?: string[];
 	datasets?: string[];
 }
+
+// Hub-managed download queue (/api/hub/downloads).
+export type DownloadState = 'queued' | 'running' | 'paused' | 'waiting' | 'done' | 'failed';
+
+export interface DownloadJob {
+	id: string;
+	repo: string; // storage name: owner/name, datasets/owner/name, spaces/owner/name
+	commit: string;
+	path: string;
+	oid: string;
+	size: number;
+	downloaded: number;
+	state: DownloadState;
+	error?: string;
+	addedAt: string;
+	finishedAt?: string;
+}
+
+export interface EngineDownload {
+	oid: string;
+	downloaded: number;
+	repo?: string;
+	path?: string;
+	size?: number;
+}
+
+export interface DownloadsView {
+	concurrency: number;
+	jobs: DownloadJob[];
+	engine: EngineDownload[];
+}
+
+export interface ByteCount {
+	count: number;
+	bytes: number;
+}
+
+// Storage footprint of a repository (/api/{type}s/{id}/storage, /api/hub/storage).
+export interface RepoStorage {
+	type: 'model' | 'dataset' | 'space';
+	id: string;
+	mirror: boolean;
+	git: number;
+	lfs: ByteCount;
+	stored: ByteCount;
+	exclusive: number;
+}
+
+export interface OrgStorage {
+	name: string;
+	repos: number;
+	git: number;
+	lfs: ByteCount;
+	stored: ByteCount;
+	exclusive: number;
+}
+
+export interface StorageReport {
+	generatedAt: string;
+	orgs: OrgStorage[];
+	repos: RepoStorage[];
+}
+
+// hfd's /internal/usage.
+export interface HubUsage {
+	Repository: {
+		Objects: { Count: number; Bytes: number };
+		Other: { Count: number; Bytes: number };
+	};
+	Xet: Record<string, { Count?: number; Bytes?: number } | number>;
+	Spool: { Count: number; Bytes: number };
+	Mirror: { Count: number; Bytes: number };
+}
+
+// hfd's /internal/gc step.
+export interface GcStep {
+	dry_run: boolean;
+	done: boolean;
+	prune?: {
+		repositories: number;
+		deleted_git_objects: number;
+		deleted_git_bytes: number;
+		reclaimed_bytes: number;
+		live_objects: number;
+		unlinked: string[];
+		skipped_in_grace: number;
+	};
+	storage?: {
+		swept_shards: number;
+		swept_xorbs: number;
+		reclaimed_bytes: number;
+		skipped_in_grace: number;
+		dangling: string[];
+		done: boolean;
+	};
+	spools?: { SweptSpools?: number; ReclaimedBytes?: number } & Record<string, unknown>;
+	mirror?: Record<string, unknown>;
+	errors?: string[];
+}

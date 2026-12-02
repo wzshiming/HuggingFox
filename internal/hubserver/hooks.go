@@ -39,6 +39,7 @@ type hooks struct {
 	proxyToken string
 	pullTTL    time.Duration
 	lastPull   sync.Map
+	onChange   func() // after a push, so cached storage figures refresh
 }
 
 func requireWriter(ctx context.Context) error {
@@ -128,6 +129,9 @@ func (h *hooks) postReceive(ctx context.Context, repoName string, updates []rece
 		slog.InfoContext(ctx, "Post-receive hook", "user", authenticate.IdentityFrom(ctx).Name(), "repo", repoName, "event", e.String(),
 			"ref", e.RefName(), "old", e.OldRev(), "new", e.NewRev())
 		shouldPush = shouldPush || branchOrTag(e.RefName())
+	}
+	if h.onChange != nil {
+		h.onChange()
 	}
 	if h.mirror == nil || !shouldPush {
 		return nil

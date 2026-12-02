@@ -2,6 +2,8 @@
 	import BookOpen from '@lucide/svelte/icons/book-open';
 	import Box from '@lucide/svelte/icons/box';
 	import FolderGit2 from '@lucide/svelte/icons/folder-git-2';
+	import HardDrive from '@lucide/svelte/icons/hard-drive';
+	import HardDriveDownload from '@lucide/svelte/icons/hard-drive-download';
 	import Languages from '@lucide/svelte/icons/languages';
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import LogOut from '@lucide/svelte/icons/log-out';
@@ -40,6 +42,8 @@
 	};
 	const manage = $derived([
 		{ href: '/settings/repositories', label: m.menu_my_repos(), icon: FolderGit2 },
+		{ href: '/settings/downloads', label: m.menu_downloads(), icon: HardDriveDownload },
+		{ href: '/settings/storage', label: m.menu_storage(), icon: HardDrive },
 		{ href: '/new', label: m.menu_new_model(), icon: Plus },
 		{ href: '/new-dataset', label: m.menu_new_dataset(), icon: Plus },
 		{ href: '/new-space', label: m.menu_new_space(), icon: Plus }

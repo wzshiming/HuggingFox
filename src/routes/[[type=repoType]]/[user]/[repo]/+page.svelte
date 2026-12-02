@@ -138,7 +138,30 @@
 						</div>
 					{/if}
 				{/if}
-				{#if typeof info.usedStorage === 'number' && info.usedStorage > 0}
+				{#if repo.storage.data}
+					{@const size = repo.storage.data}
+					<div class="py-3" data-testid="repo-storage">
+						<dt class="text-gray-500">{m.stat_storage()}</dt>
+						<dd class="font-semibold">{formatBytes(size.git + size.lfs.bytes)}</dd>
+						<dd class="mt-1 space-y-0.5 text-xs text-gray-500">
+							<p>{m.repo_size_git({ bytes: formatBytes(size.git) })}</p>
+							{#if size.lfs.count}
+								<p>
+									{m.repo_size_lfs({
+										count: String(size.lfs.count),
+										bytes: formatBytes(size.lfs.bytes)
+									})}
+								</p>
+								<p>
+									{m.repo_size_stored({
+										count: String(size.stored.count),
+										bytes: formatBytes(size.stored.bytes)
+									})}
+								</p>
+							{/if}
+						</dd>
+					</div>
+				{:else if typeof info.usedStorage === 'number' && info.usedStorage > 0}
 					<div class="py-3">
 						<dt class="text-gray-500">{m.stat_storage()}</dt>
 						<dd class="font-semibold">{formatBytes(info.usedStorage)}</dd>

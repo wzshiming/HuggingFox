@@ -858,3 +858,48 @@ func TestSpacesRoutesAbsentWhenDisabled(t *testing.T) {
 		t.Error("runtime answered by the Space runner while it is disabled")
 	}
 }
+
+func TestManagementRoutesNeedAnOperator(t *testing.T) {
+	ts := newTestServer(t, testConfig(t))
+	auth := []string{"Authorization", "Bearer t0k3n"}
+	res := request(t, http.MethodPost, ts.URL+"/api/repos/create", "application/json", `{"type":"model","name":"tiny","organization":"alice"}`, auth...)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("create repo: %d", res.StatusCode)
+	}
+	for _, tc := range []struct{ method, target string }{
+		{http.MethodGet, "/api/hub/storage"},
+		{http.MethodGet, "/api/hub/storage/cache"},
+		{http.MethodPost, "/api/hub/storage/model/alice/tiny/evict"},
+		{http.MethodGet, "/internal/usage"},
+		{http.MethodGet, "/internal/objects"},
+		{http.MethodPost, "/internal/gc?dry_run=true"},
+	} {
+		if res := request(t, tc.method, ts.URL+tc.target, "", ""); res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("anonymous %s %s: %d", tc.method, tc.target, res.StatusCode)
+		}
+	}
+	res = request(t, http.MethodGet, ts.URL+"/api/hub/storage", "", "", auth...)
+	if body := readAll(t, res); res.StatusCode != http.StatusOK || !strings.Contains(body, `"id":"alice/tiny"`) {
+		t.Errorf("storage report: %d %s", res.StatusCode, body)
+	}
+	res = request(t, http.MethodGet, ts.URL+"/api/hub/storage/cache", "", "", auth...)
+	if body := readAll(t, res); res.StatusCode != http.StatusOK || !strings.Contains(body, `"limit":`) {
+		t.Errorf("cache usage: %d %s", res.StatusCode, body)
+	}
+	res = request(t, http.MethodPost, ts.URL+"/api/hub/storage/model/alice/tiny/evict", "", "", auth...)
+	if res.StatusCode != http.StatusConflict {
+		t.Errorf("evict of a local repository: %d", res.StatusCode)
+	}
+	res = request(t, http.MethodPost, ts.URL+"/internal/gc?dry_run=true", "", "", auth...)
+	if body := readAll(t, res); res.StatusCode != http.StatusOK || !strings.Contains(body, `"dry_run":true`) {
+		t.Errorf("gc preview: %d %s", res.StatusCode, body)
+	}
+	// Without a pull mirror there is no download queue.
+	if res := request(t, http.MethodGet, ts.URL+"/api/hub/downloads", "", "", auth...); res.StatusCode != http.StatusNotFound {
+		t.Errorf("downloads without a mirror: %d", res.StatusCode)
+	}
+	res = request(t, http.MethodGet, ts.URL+"/api/models/alice/tiny/storage", "", "")
+	if body := readAll(t, res); res.StatusCode != http.StatusOK || !strings.Contains(body, `"git":`) {
+		t.Errorf("repo storage: %d %s", res.StatusCode, body)
+	}
+}

@@ -71,6 +71,7 @@ func parseFlags(args []string, lookupEnv func(string) (string, bool)) (hubserver
 	fs.Int64Var(&cfg.ProxyUploadCacheSize, "proxy-upload-cache-size", cfg.ProxyUploadCacheSize, "Maximum bytes of the upload chunk location cache; 0 or less is unbounded")
 	fs.IntVar(&cfg.ReconstructionMinTerms, "reconstruction-min-terms", cfg.ReconstructionMinTerms, "Split large xet reconstruction terms until a response has this many; 0 disables splitting")
 	fs.Int64Var(&cfg.ReconstructionMinTermBytes, "reconstruction-min-term-bytes", cfg.ReconstructionMinTermBytes, "Smallest piece a xet reconstruction term is split into")
+	fs.IntVar(&cfg.DownloadsConcurrency, "downloads-concurrency", cfg.DownloadsConcurrency, "Initial number of simultaneous downloads in the hub-managed download queue (changeable from the Downloads page)")
 	fs.StringVar(&cfg.SpacesDocker, "spaces-docker", cfg.SpacesDocker, "Docker Engine API socket (e.g. /var/run/docker.sock); set to build and run Spaces as containers")
 	fs.StringVar(&cfg.SpacesAddr, "spaces-addr", cfg.SpacesAddr, "Listen address of the proxy serving running Spaces by subdomain")
 	fs.StringVar(&cfg.SpacesURLTemplate, "spaces-url-template", cfg.SpacesURLTemplate, "Public URL of a running Space; {subdomain} is replaced, e.g. gradio-hello-world")

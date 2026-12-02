@@ -1,5 +1,5 @@
 import { getContext, setContext } from 'svelte';
-import type { RepoInfo, RepoRefs } from '$lib/api/types';
+import type { RepoInfo, RepoRefs, RepoStorage } from '$lib/api/types';
 import { splitRevPath, type RepoType } from '$lib/api/url';
 import { hub } from '$lib/auth.svelte';
 import { createQuery, type Query } from '$lib/query.svelte';
@@ -9,6 +9,8 @@ export interface RepoContext {
 	readonly id: string;
 	readonly info: Query<RepoInfo>;
 	readonly refs: Query<RepoRefs>;
+	// Size on this hub; null where the hub does not report it (huggingface.co).
+	readonly storage: Query<RepoStorage | null>;
 	// Default branch once refs settled (main, else the first branch); null while loading.
 	readonly rev: string | null;
 	// Refetches info and refs after a write moved the repository on.
@@ -20,6 +22,7 @@ const key = Symbol('repo');
 export function provideRepo(target: () => { type: RepoType; id: string }): RepoContext {
 	const info = createQuery((signal) => hub.info(target().type, target().id, {}, { signal }));
 	const refs = createQuery((signal) => hub.refs(target().type, target().id, {}, { signal }));
+	const storage = createQuery((signal) => hub.repoStorage(target().type, target().id, { signal }));
 	const rev = $derived.by(() => {
 		if (refs.pending) return null;
 		const branches = refs.data?.branches ?? [];
@@ -34,12 +37,14 @@ export function provideRepo(target: () => { type: RepoType; id: string }): RepoC
 		},
 		info,
 		refs,
+		storage,
 		get rev() {
 			return rev;
 		},
 		refresh() {
 			info.retry();
 			refs.retry();
+			storage.retry();
 		}
 	};
 	return setContext(key, context);

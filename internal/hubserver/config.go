@@ -40,6 +40,8 @@ type Config struct {
 	ReconstructionMinTerms     int
 	ReconstructionMinTermBytes int64
 
+	DownloadsConcurrency int // the hub-managed download queue's simultaneous downloads
+
 	// Spaces runs Spaces as Docker containers when SpacesDocker names the Engine API socket.
 	SpacesDocker           string
 	SpacesAddr             string // listener of the app proxy that serves running Spaces by subdomain
@@ -69,6 +71,7 @@ func DefaultConfig() Config {
 		ProxyUploadCacheSize:            xetupload.DefaultCacheSize,
 		ReconstructionMinTerms:          16,
 		ReconstructionMinTermBytes:      1 << 20,
+		DownloadsConcurrency:            2,
 		SpacesAddr:                      ":7860",
 		SpacesURLTemplate:               "http://{subdomain}.localhost:7860",
 		SpacesHFMount:                   "/usr/local/bin/hf-mount-fuse",

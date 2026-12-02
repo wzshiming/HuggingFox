@@ -65,6 +65,19 @@ func listRepos(ctx context.Context, fsys billy.Filesystem, repoType, author stri
 	return refs, nil
 }
 
+// RepoRef names a repository on disk: ID is owner/name, Path its directory on the repositories filesystem.
+type RepoRef struct{ ID, Path string }
+
+// ListRepos lists every repository of repoType (models, datasets or spaces).
+func ListRepos(ctx context.Context, fsys billy.Filesystem, repoType string) ([]RepoRef, error) {
+	refs, err := listRepos(ctx, fsys, repoType, "")
+	out := make([]RepoRef, len(refs))
+	for i, r := range refs {
+		out[i] = RepoRef{ID: r.id, Path: r.path}
+	}
+	return out, err
+}
+
 type repoDates struct {
 	sha                     string
 	lastModified, createdAt time.Time

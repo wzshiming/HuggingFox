@@ -2,8 +2,13 @@ import type {
 	Commit,
 	Page,
 	QuickSearch,
+	DownloadsView,
+	GcStep,
+	HubUsage,
 	RepoInfo,
+	RepoStorage,
 	SpaceRuntime,
+	StorageReport,
 	RepoRefs,
 	RepoSummary,
 	TagsByType,
@@ -344,6 +349,101 @@ export function createClient({
 		): Promise<string> {
 			const res = await request(`${repoApiPath('space', id)}/logs/${kind}`, options, 'text/plain');
 			return (await readText(res, maxBytes)).text;
+		},
+
+		repoStorage(type: RepoType, id: string, options: RequestOptions = {}) {
+			return optional<RepoStorage>(`${repoApiPath(type, id)}/storage`, options);
+		},
+
+		downloads(options: RequestOptions = {}) {
+			return getJson<DownloadsView>('/api/hub/downloads', options);
+		},
+
+		async enqueueDownloads(
+			type: RepoType,
+			id: string,
+			{ revision, paths }: { revision?: string; paths?: string[] } = {},
+			options: RequestOptions = {}
+		) {
+			const res = await request('/api/hub/downloads', options, 'application/json', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ type, id, revision, paths })
+			});
+			return (await res.json()) as { added: DownloadsView['jobs'] };
+		},
+
+		async downloadAction(
+			id: string,
+			action: 'pause' | 'resume' | 'remove' | 'move',
+			where?: 'top' | 'up' | 'down' | 'bottom',
+			options: RequestOptions = {}
+		) {
+			const res = await request(
+				`/api/hub/downloads/${encodeURIComponent(id)}/${action}`,
+				options,
+				'application/json',
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(where ? { where } : {})
+				}
+			);
+			return (await res.json()) as DownloadsView;
+		},
+
+		async downloadsAll(action: 'pause-all' | 'resume-all' | 'clear', options: RequestOptions = {}) {
+			const res = await request(`/api/hub/downloads/${action}`, options, 'application/json', {
+				method: 'POST'
+			});
+			return (await res.json()) as DownloadsView;
+		},
+
+		async setDownloadConcurrency(concurrency: number, options: RequestOptions = {}) {
+			const res = await request('/api/hub/downloads/concurrency', options, 'application/json', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ concurrency })
+			});
+			return (await res.json()) as { concurrency: number };
+		},
+
+		storageReport({ refresh }: { refresh?: boolean } = {}, options: RequestOptions = {}) {
+			return getJson<StorageReport>(`/api/hub/storage${refresh ? '?refresh=true' : ''}`, options);
+		},
+
+		mirrorCache(options: RequestOptions = {}) {
+			return getJson<{ count: number; bytes: number; limit: number }>(
+				'/api/hub/storage/cache',
+				options
+			);
+		},
+
+		hubUsage(options: RequestOptions = {}) {
+			return getJson<HubUsage>('/internal/usage', options);
+		},
+
+		async evictRepo(type: RepoType, id: string, options: RequestOptions = {}) {
+			const res = await request(
+				`/api/hub/storage/${type}/${encodeSegments(id)}/evict`,
+				options,
+				'application/json',
+				{ method: 'POST' }
+			);
+			return (await res.json()) as { unlinked: { count: number; bytes: number } };
+		},
+
+		// One GC step; repeat until done. ignoreGrace also reclaims data written within the last hour.
+		async gcStep(
+			{ dryRun, ignoreGrace }: { dryRun: boolean; ignoreGrace?: boolean },
+			options: RequestOptions = {}
+		) {
+			const params = new URLSearchParams({ dry_run: String(dryRun) });
+			if (ignoreGrace) params.set('grace', '0s');
+			const res = await request(`/internal/gc?${params}`, options, 'application/json', {
+				method: 'POST'
+			});
+			return (await res.json()) as GcStep;
 		},
 
 		tagsByType(type: 'model' | 'dataset', options: RequestOptions = {}) {

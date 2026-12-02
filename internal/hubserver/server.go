@@ -43,6 +43,7 @@ type Server struct {
 	ssh           *backendssh.Server
 	mirror        *mirror.Mirror
 	spaces        *spaces.Manager
+	manage        *management
 	shutdownGrace time.Duration
 }
 
@@ -100,7 +101,11 @@ func New(ctx context.Context, cfg Config, webFS fs.FS) (*Server, error) {
 			return nil, err
 		}
 	}
-	s.handler = newHTTPHandler(st, m, auth, issuer, h, cfg, s.spaces, webui.Handler(webFS))
+	if s.manage, err = newManagement(cfg, st, m, sp, engine, cache, h); err != nil {
+		return nil, fmt.Errorf("prepare management: %w", err)
+	}
+	h.onChange = s.manage.usage.Invalidate
+	s.handler = newHTTPHandler(st, m, auth, issuer, h, cfg, s.spaces, s.manage, webui.Handler(webFS))
 	if cfg.SSHAddr != "" {
 		signer, err := hostKey(ctx, cfg)
 		if err != nil {
@@ -128,7 +133,7 @@ func (s *Server) Handler() http.Handler {
 
 // newHTTPHandler assembles hfd's HTTP chain as upstream's server does, with the hub extensions
 // behind authentication: access log, xet CAS, authentication, Spaces runtime, hub, git, LFS, HF API, web UI.
-func newHTTPHandler(st *storage.Storage, m *mirror.Mirror, auth *authenticate.Authenticators, casAuth xetauth.Authorizer, h *hooks, cfg Config, sm *spaces.Manager, tail http.Handler) http.Handler {
+func newHTTPHandler(st *storage.Storage, m *mirror.Mirror, auth *authenticate.Authenticators, casAuth xetauth.Authorizer, h *hooks, cfg Config, sm *spaces.Manager, mg *management, tail http.Handler) http.Handler {
 	hf := backendhf.NewHandler(
 		backendhf.WithStorage(st),
 		backendhf.WithNext(tail),
@@ -157,9 +162,12 @@ func newHTTPHandler(st *storage.Storage, m *mirror.Mirror, auth *authenticate.Au
 		backendhttp.WithPreReceiveHookFunc(h.preReceive),
 		backendhttp.WithPostReceiveHookFunc(h.postReceive),
 	)
-	var api http.Handler = hub.New(hub.Options{Storage: st, Authorize: h.authorize, PreOpen: h.preOpen, ObjectStatus: objectStatus(m, st.XETSpoolDir()), Next: git})
+	var api http.Handler = hub.New(hub.Options{Storage: st, Authorize: h.authorize, PreOpen: h.preOpen, ObjectStatus: objectStatus(m, st.XETSpoolDir(), mg.queued), Next: git})
 	if sm != nil {
 		api = sm.Handler(api)
+	}
+	if mg != nil {
+		api = mg.handler(api)
 	}
 	authn := authenticate.NewHandler(
 		authenticate.WithNext(api),
@@ -207,6 +215,10 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 	}
 
+	if s.manage != nil && s.manage.downloads != nil {
+		s.manage.downloads.Start(ctx)
+		defer s.manage.downloads.Close()
+	}
 	httpSrv := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 30 * time.Second,
@@ -445,8 +457,8 @@ func newSpaces(ctx context.Context, cfg Config, hubHandler http.Handler) (*space
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // objectStatus reports LFS content from xet storage once stored, and for a pull mirror's repository
-// the bytes its download has spooled so far.
-func objectStatus(m *mirror.Mirror, spoolDir string) hub.ObjectStatusFunc {
+// the bytes its download has spooled so far, or the download queue holds.
+func objectStatus(m *mirror.Mirror, spoolDir string, queued func(oid string) int64) hub.ObjectStatusFunc {
 	return func(ctx context.Context, repoName, oid string) hub.ObjectStatus {
 		if h := m.FileHash(ctx, oid); h != "" {
 			return hub.ObjectStatus{XetHash: h}
@@ -454,7 +466,11 @@ func objectStatus(m *mirror.Mirror, spoolDir string) hub.ObjectStatusFunc {
 		if src, err := m.IsMirrorSource(ctx, repoName); err != nil || !src {
 			return hub.ObjectStatus{}
 		}
-		return hub.ObjectStatus{Pending: true, Downloaded: spooledBytes(spoolDir, oid)}
+		n := spooledBytes(spoolDir, oid)
+		if queued != nil {
+			n = max(n, queued(oid))
+		}
+		return hub.ObjectStatus{Pending: true, Downloaded: n}
 	}
 }
 
