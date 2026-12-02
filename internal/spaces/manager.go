@@ -51,6 +51,9 @@ type Config struct {
 	BuildArgs    map[string]string // passed to every build, e.g. PIP_EXTRA_INDEX_URL
 	StartupWait  time.Duration     // how long an app may take to listen; 0 means 30 minutes
 	GPUs         string            // NVIDIA GPUs for Space containers: "all" or device IDs; empty for none
+	AMDGPUs      string            // AMD GPUs through ROCm: "all" or /dev/dri render nodes (renderD128,...); empty for none
+	CUDAShim     bool              // map CUDA calls to the CPU in containers without a usable GPU
+	ExtraEnv     []string          // added to every Space container, e.g. HSA_OVERRIDE_GFX_VERSION
 }
 
 // Runtime is the Hub's SpaceRuntime.
@@ -93,6 +96,9 @@ type Manager struct {
 	watchEvery time.Duration
 }
 
+// ErrTwoGPUVendors rejects a configuration passing both NVIDIA and AMD GPUs.
+var ErrTwoGPUVendors = errors.New("spaces: NVIDIA and AMD GPUs cannot both be passed to Space containers")
+
 func NewManager(cfg Config, hub http.Handler) *Manager {
 	if cfg.Network == "" {
 		cfg.Network = "bridge"
@@ -133,15 +139,26 @@ func (m *Manager) get(id string) *space {
 	return s
 }
 
+// accelerator names the hardware Space containers get, as the runtime's current hardware.
+func (m *Manager) accelerator() string {
+	switch {
+	case m.cfg.GPUs != "":
+		return "local-nvidia"
+	case m.cfg.AMDGPUs != "":
+		return "local-amd"
+	}
+	return "local-cpu"
+}
+
 // Runtime reports a Space's state; a Space never started here is STOPPED.
 func (m *Manager) Runtime(id string) Runtime {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.get(id)
-	hw := "local"
-	rt := Runtime{Stage: s.stage, ErrorMessage: s.err, SHA: s.sha, Subdomain: s.subdomain, Mounts: s.mounts, Hardware: RuntimeHardware{Requested: &hw}}
+	requested, current := "local", m.accelerator()
+	rt := Runtime{Stage: s.stage, ErrorMessage: s.err, SHA: s.sha, Subdomain: s.subdomain, Mounts: s.mounts, Hardware: RuntimeHardware{Requested: &requested}}
 	if s.stage == StageRunning || s.stage == StageAppStarting {
-		rt.Hardware.Current = &hw
+		rt.Hardware.Current = &current
 	}
 	rt.Host = m.host(s.subdomain)
 	return rt
@@ -354,13 +371,26 @@ func (m *Manager) run(ctx context.Context, id string, gen int) {
 		Labels:  map[string]string{labelSpace: id, labelPort: strconv.Itoa(port), labelSHA: sha},
 		Network: m.cfg.Network,
 		GPUs:    m.cfg.GPUs,
+		AMDGPUs: m.cfg.AMDGPUs,
 	}
-	if len(mounts) > 0 {
-		img, err := m.docker.ImageConfig(ctx, tag)
-		if err != nil {
+	var img imageConfig
+	if len(mounts) > 0 || m.cfg.CUDAShim {
+		if img, err = m.docker.ImageConfig(ctx, tag); err != nil {
 			m.fail(id, gen, StageRuntimeError, err)
 			return
 		}
+	}
+	spec.Env = append(spec.Env, m.cfg.ExtraEnv...)
+	if m.cfg.CUDAShim {
+		pythonPath := shimDir
+		for _, kv := range img.Env {
+			if v, ok := strings.CutPrefix(kv, "PYTHONPATH="); ok && v != "" {
+				pythonPath += ":" + v
+			}
+		}
+		spec.Env = append(spec.Env, "PYTHONPATH="+pythonPath)
+	}
+	if len(mounts) > 0 {
 		raw, _ := json.Marshal(mounts)
 		spec.Entrypoint = []string{toolsDir + "/huggingfox", "space-entrypoint", "--"}
 		spec.Cmd = append(append([]string{}, img.Entrypoint...), img.Cmd...)
@@ -373,13 +403,13 @@ func (m *Manager) run(ctx context.Context, id string, gen int) {
 		m.fail(id, gen, StageRuntimeError, err)
 		return
 	}
-	if len(mounts) > 0 {
+	if len(mounts) > 0 || m.cfg.CUDAShim {
 		pr, pw := io.Pipe()
-		go func() { pw.CloseWithError(m.toolsArchive(pw)) }()
+		go func() { pw.CloseWithError(m.toolsArchive(pw, len(mounts) > 0, m.cfg.CUDAShim)) }()
 		err := m.docker.CopyTo(ctx, cid, "/", pr)
 		pr.Close()
 		if err != nil {
-			m.fail(id, gen, StageRuntimeError, fmt.Errorf("copy mount tools: %w", err))
+			m.fail(id, gen, StageRuntimeError, fmt.Errorf("copy tools into the container: %w", err))
 			return
 		}
 	}
@@ -466,28 +496,44 @@ func (m *Manager) exitError(cid string, st containerInfo, err error) error {
 	return fmt.Errorf("%s\n%s", reason, strings.TrimSpace(tail))
 }
 
-func (m *Manager) toolsArchive(w io.Writer) error {
+// toolsArchive packs what a container gets under /.hfx: the mount tools when it mounts, the CUDA shim when on.
+func (m *Manager) toolsArchive(w io.Writer, mountTools, shim bool) error {
 	tw := tar.NewWriter(w)
-	if err := tw.WriteHeader(&tar.Header{Name: strings.TrimPrefix(toolsDir, "/") + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+	dir := strings.TrimPrefix(toolsDir, "/")
+	if err := tw.WriteHeader(&tar.Header{Name: dir + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
 		return err
 	}
-	for name, src := range map[string]string{"huggingfox": m.cfg.Entrypoint, "hf-mount-fuse": m.cfg.HFMount} {
-		f, err := os.Open(src)
-		if err != nil {
-			return err
-		}
-		fi, err := f.Stat()
-		if err != nil {
+	if mountTools {
+		for name, src := range map[string]string{"huggingfox": m.cfg.Entrypoint, "hf-mount-fuse": m.cfg.HFMount} {
+			f, err := os.Open(src)
+			if err != nil {
+				return err
+			}
+			fi, err := f.Stat()
+			if err != nil {
+				f.Close()
+				return err
+			}
+			if err := tw.WriteHeader(&tar.Header{Name: dir + "/" + name, Mode: 0o755, Size: fi.Size()}); err != nil {
+				f.Close()
+				return err
+			}
+			_, err = io.Copy(tw, f)
 			f.Close()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if shim {
+		py := strings.TrimPrefix(shimDir, "/")
+		if err := tw.WriteHeader(&tar.Header{Name: py + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
 			return err
 		}
-		if err := tw.WriteHeader(&tar.Header{Name: strings.TrimPrefix(toolsDir, "/") + "/" + name, Mode: 0o755, Size: fi.Size()}); err != nil {
-			f.Close()
+		if err := tw.WriteHeader(&tar.Header{Name: py + "/sitecustomize.py", Mode: 0o644, Size: int64(len(cudaShim))}); err != nil {
 			return err
 		}
-		_, err = io.Copy(tw, f)
-		f.Close()
-		if err != nil {
+		if _, err := tw.Write(cudaShim); err != nil {
 			return err
 		}
 	}

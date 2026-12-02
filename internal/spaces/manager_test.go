@@ -2,10 +2,12 @@ package spaces
 
 import (
 	"archive/tar"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -122,7 +124,7 @@ func (d *fakeDocker) routes() http.Handler {
 		io.WriteString(w, `{"stream":"Step 1/1 : FROM python\n"}`+"\n"+`{"stream":"Successfully built\n"}`+"\n")
 	})
 	mux.HandleFunc("GET /images/{name}/json", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"Config":{"Entrypoint":["/bin/sh","-c"],"Cmd":["python app.py"],"User":"user"}}`)
+		io.WriteString(w, `{"Config":{"Entrypoint":["/bin/sh","-c"],"Cmd":["python app.py"],"User":"user","Env":["PATH=/usr/bin","PYTHONPATH=/opt/lib"]}}`)
 	})
 	mux.HandleFunc("POST /containers/create", func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -262,6 +264,7 @@ func TestSpaceLifecycle(t *testing.T) {
 		WorkDir:     t.TempDir(),
 		BuildArgs:   map[string]string{"PIP_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu"},
 		GPUs:        "all",
+		CUDAShim:    true,
 	}, hub)
 	m.watchEvery = 50 * time.Millisecond
 	api := m.Handler(hub)
@@ -283,7 +286,7 @@ func TestSpaceLifecycle(t *testing.T) {
 		t.Fatalf("restart: %d %s", rec.Code, rec.Body)
 	}
 	rt := waitStage(t, m, "alice/demo", StageRunning)
-	if rt.Host != "http://alice-demo.localhost:7860" || rt.SHA != spaceSHA || rt.Hardware.Current == nil || *rt.Hardware.Current != "local" {
+	if rt.Host != "http://alice-demo.localhost:7860" || rt.SHA != spaceSHA || rt.Hardware.Current == nil || *rt.Hardware.Current != "local-nvidia" || *rt.Hardware.Requested != "local" {
 		t.Errorf("runtime %+v", rt)
 	}
 	wantMounts := []Mount{{"models", "org/model", modelSHA}, {"models", "org/other", otherSHA}}
@@ -316,13 +319,13 @@ func TestSpaceLifecycle(t *testing.T) {
 		t.Errorf("host config %v", host)
 	}
 	env := fmt.Sprint(created["Env"])
-	for _, want := range []string{"HF_ENDPOINT=http://huggingfox:8080", "SPACE_ID=alice/demo", "SPACE_HOST=alice-demo.localhost:7860", "HFX_RUN_AS=user", "HF_HUB_CACHE=/var/cache/hfx/hub", `HFX_MOUNTS=[{"type":"models","id":"org/model"`} {
+	for _, want := range []string{"PYTHONPATH=/.hfx/python:/opt/lib", "HF_ENDPOINT=http://huggingfox:8080", "SPACE_ID=alice/demo", "SPACE_HOST=alice-demo.localhost:7860", "HFX_RUN_AS=user", "HF_HUB_CACHE=/var/cache/hfx/hub", `HFX_MOUNTS=[{"type":"models","id":"org/model"`} {
 		if !strings.Contains(env, want) {
 			t.Errorf("env lacks %q: %s", want, env)
 		}
 	}
 	slices.Sort(copied)
-	if !slices.Equal(copied, []string{".hfx/", ".hfx/hf-mount-fuse", ".hfx/huggingfox"}) {
+	if !slices.Equal(copied, []string{".hfx/", ".hfx/hf-mount-fuse", ".hfx/huggingfox", ".hfx/python/", ".hfx/python/sitecustomize.py"}) {
 		t.Errorf("copied tools %v", copied)
 	}
 
@@ -449,5 +452,39 @@ func TestLooksLikePath(t *testing.T) {
 		if looksLikePath(id) != want {
 			t.Errorf("looksLikePath(%q) != %v", id, want)
 		}
+	}
+}
+
+func TestContainerSpecForAMDGPUsAndTheShimAlone(t *testing.T) {
+	docker, sock := newFakeDocker(t, "127.0.0.1")
+	d := NewDocker(sock)
+	if _, err := d.Create(t.Context(), containerSpec{Name: "x", Image: "i", Network: "n", AMDGPUs: "renderD128, /dev/dri/renderD129", Fuse: true, Labels: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	host := docker.created[0]["HostConfig"].(map[string]any)
+	if got := fmt.Sprint(host["Devices"]); got != "[map[CgroupPermissions:rwm PathInContainer:/dev/fuse PathOnHost:/dev/fuse] map[CgroupPermissions:rwm PathInContainer:/dev/kfd PathOnHost:/dev/kfd] map[CgroupPermissions:rwm PathInContainer:/dev/dri/renderD128 PathOnHost:/dev/dri/renderD128] map[CgroupPermissions:rwm PathInContainer:/dev/dri/renderD129 PathOnHost:/dev/dri/renderD129]]" {
+		t.Errorf("devices %s", got)
+	}
+	if fmt.Sprint(host["GroupAdd"], host["SecurityOpt"]) != "[video] [apparmor=unconfined seccomp=unconfined]" || host["DeviceRequests"] != nil {
+		t.Errorf("host config %v", host)
+	}
+	if _, err := d.Create(t.Context(), containerSpec{Name: "y", Image: "i", AMDGPUs: "all", Labels: map[string]string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(docker.created[1]["HostConfig"].(map[string]any)["Devices"]); !strings.Contains(got, "PathOnHost:/dev/dri]") {
+		t.Errorf("all AMD GPUs: %s", got)
+	}
+
+	m := NewManager(Config{AMDGPUs: "all", CUDAShim: true}, http.NotFoundHandler())
+	if m.accelerator() != "local-amd" || NewManager(Config{}, http.NotFoundHandler()).accelerator() != "local-cpu" {
+		t.Error("accelerator labels")
+	}
+	var buf bytes.Buffer
+	if err := m.toolsArchive(&buf, false, true); err != nil {
+		t.Fatal(err)
+	}
+	files := readTar(&buf)
+	if _, ok := files[".hfx/huggingfox"]; ok || files[".hfx/python/sitecustomize.py"] != string(cudaShim) || !strings.Contains(string(cudaShim), "def _patch(torch)") {
+		t.Errorf("shim-only archive %v", slices.Sorted(maps.Keys(files)))
 	}
 }

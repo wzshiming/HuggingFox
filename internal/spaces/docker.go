@@ -139,6 +139,7 @@ type imageConfig struct {
 	Cmd        []string
 	User       string
 	WorkingDir string
+	Env        []string
 }
 
 // ImageConfig returns the run configuration baked into an image.
@@ -161,16 +162,42 @@ type containerSpec struct {
 	Fuse bool
 	// GPUs requests NVIDIA GPUs: "all" or comma-separated device IDs; empty for none.
 	GPUs string
+	// AMDGPUs passes AMD GPUs for ROCm: "all" or comma-separated /dev/dri render nodes; empty for none.
+	AMDGPUs string
 }
 
 // Create creates a container and returns its ID.
 func (d *Docker) Create(ctx context.Context, s containerSpec) (string, error) {
 	// Init reaps orphans such as an exited hf-mount; without it a zombie can keep the container from being removed.
 	host := map[string]any{"NetworkMode": s.Network, "Init": true}
+	var devices []map[string]string
+	var securityOpt []string
+	device := func(path string) {
+		devices = append(devices, map[string]string{"PathOnHost": path, "PathInContainer": path, "CgroupPermissions": "rwm"})
+	}
 	if s.Fuse {
 		host["CapAdd"] = []string{"SYS_ADMIN"}
-		host["Devices"] = []map[string]string{{"PathOnHost": "/dev/fuse", "PathInContainer": "/dev/fuse", "CgroupPermissions": "rwm"}}
-		host["SecurityOpt"] = []string{"apparmor=unconfined"}
+		device("/dev/fuse")
+		securityOpt = append(securityOpt, "apparmor=unconfined")
+	}
+	if s.AMDGPUs != "" {
+		// ROCm's container recipe: the kernel driver, the render nodes, the video group, no seccomp filter.
+		device("/dev/kfd")
+		if s.AMDGPUs == "all" {
+			device("/dev/dri")
+		} else {
+			for _, node := range strings.Split(s.AMDGPUs, ",") {
+				device("/dev/dri/" + strings.TrimPrefix(strings.TrimSpace(node), "/dev/dri/"))
+			}
+		}
+		host["GroupAdd"] = []string{"video"}
+		securityOpt = append(securityOpt, "seccomp=unconfined")
+	}
+	if devices != nil {
+		host["Devices"] = devices
+	}
+	if securityOpt != nil {
+		host["SecurityOpt"] = securityOpt
 	}
 	if s.GPUs != "" {
 		req := map[string]any{"Driver": "nvidia", "Capabilities": [][]string{{"gpu"}}}

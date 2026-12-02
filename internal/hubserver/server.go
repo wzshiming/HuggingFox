@@ -431,10 +431,19 @@ func newSpaces(ctx context.Context, cfg Config, hubHandler http.Handler) (*space
 		Network:      cfg.SpacesNetwork,
 		BuildNetwork: cfg.SpacesBuildNetwork,
 		GPUs:         cfg.SpacesGPUs,
+		AMDGPUs:      cfg.SpacesAMDGPUs,
+		CUDAShim:     cfg.SpacesCUDAShim,
 		HubURL:       strings.TrimSuffix(hubURL, "/"),
 		URLTemplate:  cfg.SpacesURLTemplate,
 		WorkDir:      filepath.Join(cfg.DataDir, "spaces"),
 		BuildArgs:    map[string]string{},
+	}
+	if cfg.SpacesGPUs != "" && cfg.SpacesAMDGPUs != "" {
+		return nil, spaces.ErrTwoGPUVendors
+	}
+	// ROCm needs this on GPUs it does not officially support; pass the hub's setting through.
+	if v := os.Getenv("HSA_OVERRIDE_GFX_VERSION"); v != "" && cfg.SpacesAMDGPUs != "" {
+		scfg.ExtraEnv = append(scfg.ExtraEnv, "HSA_OVERRIDE_GFX_VERSION="+v)
 	}
 	if cfg.SpacesPipIndexURL != "" {
 		scfg.BuildArgs["PIP_INDEX_URL"] = cfg.SpacesPipIndexURL

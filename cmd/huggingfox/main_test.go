@@ -27,7 +27,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"-proxy-prefetch-concurrency", "2", "-proxy-pull-policy", "on-demand", "-proxy-download-cache-size", "1024", "-proxy-upload-cache-size", "512",
 		"-reconstruction-min-terms", "0", "-reconstruction-min-term-bytes", "4096", "-downloads-concurrency", "5",
 		"-spaces-docker", "/run/docker.sock", "-spaces-addr", ":9860", "-spaces-url-template", "https://{subdomain}.apps.example",
-		"-spaces-network", "hfx", "-spaces-gpus", "0,1", "-spaces-build-network", "host", "-spaces-hub-url", "http://hub:8080", "-spaces-hf-mount", "",
+		"-spaces-network", "hfx", "-spaces-gpus", "0,1", "-spaces-amd-gpus", "renderD128", "-spaces-cuda-shim=false", "-spaces-build-network", "host", "-spaces-hub-url", "http://hub:8080", "-spaces-hf-mount", "",
 		"-spaces-pip-index-url", "https://pypi.example/simple", "-spaces-pip-extra-index-url", "https://download.pytorch.org/whl/cpu",
 	}, noEnv)
 	if err != nil {
@@ -41,7 +41,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		ProxyPullPolicy: "on-demand", ProxyDownloadCacheSize: 1024, ProxyUploadCacheSize: 512,
 		ReconstructionMinTerms: 0, ReconstructionMinTermBytes: 4096, DownloadsConcurrency: 5,
 		SpacesDocker: "/run/docker.sock", SpacesAddr: ":9860", SpacesURLTemplate: "https://{subdomain}.apps.example",
-		SpacesNetwork: "hfx", SpacesGPUs: "0,1", SpacesBuildNetwork: "host", SpacesHubURL: "http://hub:8080", SpacesHFMount: "",
+		SpacesNetwork: "hfx", SpacesGPUs: "0,1", SpacesAMDGPUs: "renderD128", SpacesCUDAShim: false, SpacesBuildNetwork: "host", SpacesHubURL: "http://hub:8080", SpacesHFMount: "",
 		SpacesPipIndexURL: "https://pypi.example/simple", SpacesPipExtraIndexURL: "https://download.pytorch.org/whl/cpu",
 	}
 	if cfg != want {

@@ -51,6 +51,8 @@ type Config struct {
 	SpacesHubURL           string // hub URL as seen from Space containers; HostURL when empty
 	SpacesHFMount          string // hf-mount-fuse binary; empty or missing disables mounting linked repositories
 	SpacesGPUs             string // NVIDIA GPUs for Space containers: "all" or device IDs; empty for none
+	SpacesAMDGPUs          string // AMD GPUs through ROCm: "all" or /dev/dri render nodes; empty for none
+	SpacesCUDAShim         bool   // map CUDA calls to the CPU in Space containers without a usable GPU
 	SpacesPipIndexURL      string
 	SpacesPipExtraIndexURL string
 }
@@ -76,6 +78,7 @@ func DefaultConfig() Config {
 		SpacesAddr:                      ":7860",
 		SpacesURLTemplate:               "http://{subdomain}.localhost:7860",
 		SpacesHFMount:                   "/usr/local/bin/hf-mount-fuse",
+		SpacesCUDAShim:                  true,
 	}
 }
 

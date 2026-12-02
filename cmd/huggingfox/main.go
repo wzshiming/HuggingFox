@@ -80,6 +80,8 @@ func parseFlags(args []string, lookupEnv func(string) (string, bool)) (hubserver
 	fs.StringVar(&cfg.SpacesHubURL, "spaces-hub-url", cfg.SpacesHubURL, "Hub URL as seen from Space containers, their HF_ENDPOINT; -host-url when empty")
 	fs.StringVar(&cfg.SpacesHFMount, "spaces-hf-mount", cfg.SpacesHFMount, "hf-mount-fuse binary used to mount a Space's models and datasets into its container; empty disables mounting")
 	fs.StringVar(&cfg.SpacesGPUs, "spaces-gpus", cfg.SpacesGPUs, "NVIDIA GPUs for Space containers: all, or comma-separated device IDs; needs the NVIDIA Container Toolkit on the Docker host")
+	fs.StringVar(&cfg.SpacesAMDGPUs, "spaces-amd-gpus", cfg.SpacesAMDGPUs, "AMD GPUs for Space containers through ROCm: all, or comma-separated /dev/dri render nodes (renderD128); build with a ROCm PyTorch index")
+	fs.BoolVar(&cfg.SpacesCUDAShim, "spaces-cuda-shim", cfg.SpacesCUDAShim, "Map CUDA calls (.cuda(), torch.autocast(\"cuda\")) to the CPU in Space containers without a usable GPU")
 	fs.StringVar(&cfg.SpacesPipIndexURL, "spaces-pip-index-url", cfg.SpacesPipIndexURL, "PIP_INDEX_URL for Space builds")
 	fs.StringVar(&cfg.SpacesPipExtraIndexURL, "spaces-pip-extra-index-url", cfg.SpacesPipExtraIndexURL, "PIP_EXTRA_INDEX_URL for Space builds, e.g. https://download.pytorch.org/whl/cpu for CPU-only torch")
 	var envErr error

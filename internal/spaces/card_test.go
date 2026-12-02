@@ -2,6 +2,7 @@ package spaces
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -124,5 +125,26 @@ func TestLogBufferKeepsTheTail(t *testing.T) {
 	b.Reset()
 	if b.String() != "" {
 		t.Error("reset kept output")
+	}
+}
+
+// The embedded CUDA shim must at least be valid Python; its behaviour is checked against real torch by hand.
+func TestCUDAShimCompiles(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	path := filepath.Join(t.TempDir(), "sitecustomize.py")
+	if err := os.WriteFile(path, cudaShim, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(python, "-c", "import sys, py_compile; py_compile.compile(sys.argv[1], doraise=True)", path).CombinedOutput(); err != nil {
+		t.Fatalf("shim does not compile: %v\n%s", err, out)
+	}
+	// It installs its import hook at startup and imports nothing heavy by itself.
+	cmd := exec.Command(python, "-c", "import sys; print(any(type(f).__name__ == '_TorchHook' for f in sys.meta_path), 'torch' in sys.modules)")
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Dir(path))
+	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "True False" {
+		t.Errorf("startup with the shim: %q %v", out, err)
 	}
 }

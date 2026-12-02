@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/matrixhub-ai/hfd/pkg/authenticate"
+
+	"github.com/wzshiming/HuggingFox/internal/spaces"
 )
 
 const indexHTML = "<!doctype html><html><body>fox</body></html>"
@@ -901,5 +903,14 @@ func TestManagementRoutesNeedAnOperator(t *testing.T) {
 	res = request(t, http.MethodGet, ts.URL+"/api/models/alice/tiny/storage", "", "")
 	if body := readAll(t, res); res.StatusCode != http.StatusOK || !strings.Contains(body, `"git":`) {
 		t.Errorf("repo storage: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestSpacesRejectBothGPUVendors(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.SpacesDocker = filepath.Join(t.TempDir(), "docker.sock")
+	cfg.SpacesGPUs, cfg.SpacesAMDGPUs = "all", "all"
+	if _, err := New(context.Background(), cfg, webFS()); !errors.Is(err, spaces.ErrTwoGPUVendors) {
+		t.Errorf("New with NVIDIA and AMD GPUs: %v", err)
 	}
 }
