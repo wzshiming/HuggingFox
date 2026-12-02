@@ -1,0 +1,10 @@
+# Mirrors repositories from huggingface.co on first access:
+#   docker compose -f compose.yaml -f compose.mirror.yaml up
+services:
+  huggingfox:
+    environment:
+      HUGGINGFOX_PULL_MIRROR: ${HUB_MIRROR_UPSTREAM:-https://huggingface.co}
+      # on-demand fetches an LFS object when it is first read, so a mirrored model is not
+      # downloaded in full up front; set full to prefetch every LFS object after each pull.
+      HUGGINGFOX_PROXY_PULL_POLICY: ${HUB_MIRROR_PULL_POLICY:-on-demand}
+      HUGGINGFOX_PROXY_TOKEN: ${HF_TOKEN:-}

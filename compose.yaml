@@ -1,0 +1,16 @@
+services:
+  huggingfox:
+    build: .
+    # Every flag can be set as HUGGINGFOX_<FLAG>; overrides such as compose.mirror.yaml and
+    # compose.spaces.yaml add their own variables, so they combine with -f.
+    environment:
+      HUGGINGFOX_DATA: /data
+      HUGGINGFOX_HOST_URL: ${HUB_PUBLIC_URL:-http://localhost:${WEB_PORT:-8080}}
+    ports:
+      - '${WEB_PORT:-8080}:8080'
+      - '${HFD_SSH_PORT:-2222}:2222'
+    volumes:
+      - hfd-data:/data
+
+volumes:
+  hfd-data:
