@@ -5,6 +5,12 @@
 # start it there after signing in. The models and datasets a Space uses are mounted read-only
 # into its container with hf-mount and linked into the Hugging Face cache, so from_pretrained
 # and load_dataset read them from the hub's mirror instead of downloading copies.
+#
+# On macOS, Docker runs Linux in a VM without Apple's GPU, so Spaces are slow there. Run the native
+# binary instead (make build-darwin), which starts each Space as a process on the Mac in a uv-made
+# Python environment (uv is downloaded if missing), maps CUDA calls to MPS, mounts models with
+# hf-mount-nfs, and sandboxes each app with sandbox-exec:
+#   ./bin/huggingfox-darwin-arm64 -token <token> -pull-mirror https://huggingface.co -spaces-runner host
 services:
   huggingfox:
     environment:

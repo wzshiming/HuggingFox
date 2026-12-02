@@ -26,6 +26,13 @@
 	const local = $derived(isLocalSpace({ runtime }));
 	const app = $derived(spaceAppUrl({ host: runtime?.host ?? info.host, runtime }));
 	const stage = $derived(runtime?.stage);
+	const hardwareLabels: Record<string, () => string> = {
+		'local-cpu': m.space_hw_local_cpu,
+		'local-mps': m.space_hw_local_mps,
+		'local-nvidia': m.space_hw_local_nvidia,
+		'local-amd': m.space_hw_local_amd
+	};
+	const hardware = $derived(hardwareLabels[runtime?.hardware?.current ?? '']?.());
 	const busy = $derived(stage === 'BUILDING' || stage === 'APP_STARTING');
 	const failed = $derived(stage?.endsWith('_ERROR') ?? false);
 	const control = createAction();
@@ -92,6 +99,12 @@
 					: 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300'}"
 			data-testid="space-stage">{stage ?? m.stat_unavailable()}</span
 		>
+		{#if hardware}
+			<span
+				class="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300"
+				data-testid="space-hardware">{hardware}</span
+			>
+		{/if}
 		{#if auth.user}
 			<button
 				type="button"

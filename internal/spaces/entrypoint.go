@@ -89,9 +89,16 @@ func cacheName(m Mount) string {
 
 func mountPoint(m Mount) string { return filepath.Join(mountRoot, m.Type, m.ID) }
 
-func mountRepo(m Mount, hub string, uid, gid int) error {
+func validMount(m Mount) error {
 	if !idPattern.MatchString(m.ID) || (m.Type != "models" && m.Type != "datasets") || m.Revision == "" || strings.ContainsAny(m.Revision, "/.") {
 		return fmt.Errorf("invalid mount %+v", m)
+	}
+	return nil
+}
+
+func mountRepo(m Mount, hub string, uid, gid int) error {
+	if err := validMount(m); err != nil {
+		return err
 	}
 	mp := mountPoint(m)
 	if err := os.MkdirAll(mp, 0o755); err != nil {
@@ -124,8 +131,13 @@ func mountRepo(m Mount, hub string, uid, gid int) error {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "space-entrypoint: mounted %s %s@%s at %s\n", m.Type, m.ID, m.Revision, mp)
+	return linkSnapshot(hubCache, m, mp)
+}
 
-	dir := filepath.Join(hubCache, cacheName(m))
+// linkSnapshot makes a mounted repository the cached snapshot of its revision in a Hugging Face cache,
+// so huggingface_hub reads the mount instead of downloading.
+func linkSnapshot(cache string, m Mount, mp string) error {
+	dir := filepath.Join(cache, cacheName(m))
 	for _, d := range []string{"refs", "snapshots"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
 			return err

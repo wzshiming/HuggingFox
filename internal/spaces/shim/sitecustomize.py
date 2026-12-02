@@ -1,8 +1,9 @@
-# HuggingFox CUDA shim, put on PYTHONPATH of every Space container by the hub's Space runner.
+# HuggingFox CUDA shim, put on PYTHONPATH of every Space by the hub's Space runner.
 #
 # Many Spaces call .cuda() or torch.autocast("cuda") unconditionally because huggingface.co runs
-# them on NVIDIA GPUs. When the container has no usable CUDA device, this module maps those calls to
-# the CPU so the app still starts, slowly. It does nothing when CUDA works (NVIDIA, or AMD through
+# them on NVIDIA GPUs. When there is no usable CUDA device, this module maps those calls to another
+# device so the app still starts: HFX_CUDA_TARGET names it, "cpu" (default) or "mps" (Apple GPUs);
+# "auto" picks mps when PyTorch can use it. It does nothing when CUDA works (NVIDIA, or AMD through
 # ROCm PyTorch, which answers torch.cuda.is_available()), or when HFX_CUDA_SHIM=0.
 # Kernels that exist only for CUDA (flash-attn, bitsandbytes' CUDA ops, custom extensions) still fail, and
 # so do tensors created directly on CUDA (torch.zeros(..., device="cuda")).
@@ -43,6 +44,18 @@ def _is_cuda(torch, device):
     return False
 
 
+def _target(torch):
+    want = os.environ.get("HFX_CUDA_TARGET", "cpu")
+    if want in ("auto", "mps"):
+        try:
+            if torch.backends.mps.is_available():
+                return "mps"
+        except Exception:
+            pass
+        return "cpu"
+    return "cpu"
+
+
 def _patch(torch):
     if os.environ.get("HFX_CUDA_SHIM", "1") == "0":
         return
@@ -51,13 +64,14 @@ def _patch(torch):
             return
     except Exception:
         pass
-    print("huggingfox: CUDA unavailable, running CUDA calls on CPU", file=sys.stderr, flush=True)
+    target = _target(torch)
+    print(f"huggingfox: CUDA unavailable, running CUDA calls on {target}", file=sys.stderr, flush=True)
 
-    def to_cpu_args(args, kwargs):
+    def to_target_args(args, kwargs):
         if "device" in kwargs and _is_cuda(torch, kwargs["device"]):
-            kwargs["device"] = "cpu"
+            kwargs["device"] = target
         if args and _is_cuda(torch, args[0]):
-            args = ("cpu",) + tuple(args[1:])
+            args = (target,) + tuple(args[1:])
         return args, kwargs
 
     # Every replacement is its own function object: torch._dynamo indexes torch's functions by identity
@@ -68,15 +82,25 @@ def _patch(torch):
 
         return method
 
-    torch.Tensor.cuda = stay()
-    torch.nn.Module.cuda = stay()
+    def move():
+        def method(self, *args, **kwargs):
+            return self.to(target)
+
+        return method
+
+    if target == "cpu":
+        torch.Tensor.cuda = stay()
+        torch.nn.Module.cuda = stay()
+    else:
+        torch.Tensor.cuda = move()
+        torch.nn.Module.cuda = move()
     torch.Tensor.pin_memory = stay()
 
     for owner in (torch.Tensor, torch.nn.Module):
         original_to = owner.to
 
         def to(self, *args, _original=original_to, **kwargs):
-            args, kwargs = to_cpu_args(args, kwargs)
+            args, kwargs = to_target_args(args, kwargs)
             return _original(self, *args, **kwargs)
 
         owner.to = to
@@ -87,19 +111,27 @@ def _patch(torch):
     original_load = torch.load
 
     def load(*args, **kwargs):
-        # Checkpoints saved from GPUs hold CUDA tensors; on CPU they load only with a map_location.
-        kwargs.setdefault("map_location", "cpu")
+        # Checkpoints saved from GPUs hold CUDA tensors; without CUDA they load only with a map_location.
+        kwargs.setdefault("map_location", target)
         return original_load(*args, **kwargs)
 
     torch.load = load
 
     Autocast = torch.autocast
+    autocast_device = "cpu"
+    if target == "mps":
+        try:  # MPS autocast arrived in PyTorch 2.5
+            with Autocast("mps", dtype=torch.float16):
+                pass
+            autocast_device = "mps"
+        except Exception:
+            pass
 
     class autocast(Autocast):
         def __init__(self, device_type, dtype=None, enabled=True, cache_enabled=None):
             if device_type == "cuda":
-                device_type = "cpu"
-                if dtype is None or dtype == torch.float16:
+                device_type = autocast_device
+                if device_type == "cpu" and (dtype is None or dtype == torch.float16):
                     dtype = torch.bfloat16  # CPU autocast runs bfloat16
             super().__init__(device_type, dtype=dtype, enabled=enabled, cache_enabled=cache_enabled)
 

@@ -30,12 +30,16 @@ const (
 
 // fakeHub serves the hub routes the runner reads, for the Space alice/demo.
 func fakeHub(t *testing.T, appPort int) http.Handler {
-	files := map[string]string{
+	return fakeHubFiles(t, map[string]string{
 		"README.md":    fmt.Sprintf("---\nsdk: docker\napp_port: %d\nmodels:\n  - org/model\n---\n", appPort),
 		"Dockerfile":   "FROM python:3.12-slim\n",
 		"app.py":       "pipeline(model='org/other')\nheaders={'type': 'text/plain'}\nopen('img/cat.png')\nload('nobody/missing')\n",
 		"sub/data.txt": "x",
-	}
+	})
+}
+
+// fakeHubFiles serves the Space alice/demo with files.
+func fakeHubFiles(t *testing.T, files map[string]string) http.Handler {
 	revisions := map[string]string{"spaces/alice/demo": spaceSHA, "models/org/model": modelSHA, "models/org/other": otherSHA}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/{type}/{ns}/{repo}/revision/main", func(w http.ResponseWriter, r *http.Request) {
@@ -476,11 +480,11 @@ func TestContainerSpecForAMDGPUsAndTheShimAlone(t *testing.T) {
 	}
 
 	m := NewManager(Config{AMDGPUs: "all", CUDAShim: true}, http.NotFoundHandler())
-	if m.accelerator() != "local-amd" || NewManager(Config{}, http.NotFoundHandler()).accelerator() != "local-cpu" {
+	if m.rn.hardware() != "local-amd" || NewManager(Config{}, http.NotFoundHandler()).rn.hardware() != "local-cpu" {
 		t.Error("accelerator labels")
 	}
 	var buf bytes.Buffer
-	if err := m.toolsArchive(&buf, false, true); err != nil {
+	if err := m.rn.(*dockerRunner).toolsArchive(&buf, false, true); err != nil {
 		t.Fatal(err)
 	}
 	files := readTar(&buf)

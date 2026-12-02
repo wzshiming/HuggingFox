@@ -72,6 +72,8 @@ func parseFlags(args []string, lookupEnv func(string) (string, bool)) (hubserver
 	fs.IntVar(&cfg.ReconstructionMinTerms, "reconstruction-min-terms", cfg.ReconstructionMinTerms, "Split large xet reconstruction terms until a response has this many; 0 disables splitting")
 	fs.Int64Var(&cfg.ReconstructionMinTermBytes, "reconstruction-min-term-bytes", cfg.ReconstructionMinTermBytes, "Smallest piece a xet reconstruction term is split into")
 	fs.IntVar(&cfg.DownloadsConcurrency, "downloads-concurrency", cfg.DownloadsConcurrency, "Initial number of simultaneous downloads in the hub-managed download queue (changeable from the Downloads page)")
+	fs.StringVar(&cfg.SpacesRunner, "spaces-runner", cfg.SpacesRunner, "How Spaces run: docker (containers, with -spaces-docker) or host (processes on this computer in uv-made Python environments, e.g. on macOS for Apple GPUs)")
+	fs.BoolVar(&cfg.SpacesSandbox, "spaces-sandbox", cfg.SpacesSandbox, "With -spaces-runner host on macOS, run each Space under sandbox-exec: writes stay in its own directory and the user's credentials are hidden")
 	fs.StringVar(&cfg.SpacesDocker, "spaces-docker", cfg.SpacesDocker, "Docker Engine API socket (e.g. /var/run/docker.sock); set to build and run Spaces as containers")
 	fs.StringVar(&cfg.SpacesAddr, "spaces-addr", cfg.SpacesAddr, "Listen address of the proxy serving running Spaces by subdomain")
 	fs.StringVar(&cfg.SpacesURLTemplate, "spaces-url-template", cfg.SpacesURLTemplate, "Public URL of a running Space; {subdomain} is replaced, e.g. gradio-hello-world")
@@ -81,7 +83,7 @@ func parseFlags(args []string, lookupEnv func(string) (string, bool)) (hubserver
 	fs.StringVar(&cfg.SpacesHFMount, "spaces-hf-mount", cfg.SpacesHFMount, "hf-mount-fuse binary used to mount a Space's models and datasets into its container; empty disables mounting")
 	fs.StringVar(&cfg.SpacesGPUs, "spaces-gpus", cfg.SpacesGPUs, "NVIDIA GPUs for Space containers: all, or comma-separated device IDs; needs the NVIDIA Container Toolkit on the Docker host")
 	fs.StringVar(&cfg.SpacesAMDGPUs, "spaces-amd-gpus", cfg.SpacesAMDGPUs, "AMD GPUs for Space containers through ROCm: all, or comma-separated /dev/dri render nodes (renderD128); build with a ROCm PyTorch index")
-	fs.BoolVar(&cfg.SpacesCUDAShim, "spaces-cuda-shim", cfg.SpacesCUDAShim, "Map CUDA calls (.cuda(), torch.autocast(\"cuda\")) to the CPU in Space containers without a usable GPU")
+	fs.BoolVar(&cfg.SpacesCUDAShim, "spaces-cuda-shim", cfg.SpacesCUDAShim, "Map CUDA calls (.cuda(), torch.autocast(\"cuda\")) to the CPU, or to Apple's MPS with -spaces-runner host, when Spaces have no usable CUDA GPU")
 	fs.StringVar(&cfg.SpacesPipIndexURL, "spaces-pip-index-url", cfg.SpacesPipIndexURL, "PIP_INDEX_URL for Space builds")
 	fs.StringVar(&cfg.SpacesPipExtraIndexURL, "spaces-pip-extra-index-url", cfg.SpacesPipExtraIndexURL, "PIP_EXTRA_INDEX_URL for Space builds, e.g. https://download.pytorch.org/whl/cpu for CPU-only torch")
 	var envErr error

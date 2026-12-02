@@ -42,7 +42,10 @@ type Config struct {
 
 	DownloadsConcurrency int // the hub-managed download queue's simultaneous downloads
 
-	// Spaces runs Spaces as Docker containers when SpacesDocker names the Engine API socket.
+	// Spaces runs Spaces as Docker containers when SpacesDocker names the Engine API socket,
+	// or as processes on this computer when SpacesRunner is "host".
+	SpacesRunner           string // "docker" (default) or "host"
+	SpacesSandbox          bool   // host runner on macOS: run each Space under sandbox-exec
 	SpacesDocker           string
 	SpacesAddr             string // listener of the app proxy that serves running Spaces by subdomain
 	SpacesURLTemplate      string // public app URL; {subdomain} is replaced
@@ -79,6 +82,7 @@ func DefaultConfig() Config {
 		SpacesURLTemplate:               "http://{subdomain}.localhost:7860",
 		SpacesHFMount:                   "/usr/local/bin/hf-mount-fuse",
 		SpacesCUDAShim:                  true,
+		SpacesSandbox:                   true,
 	}
 }
 
