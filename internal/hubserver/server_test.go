@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -579,18 +579,155 @@ func TestMirrorEnabledLogsOmitURLCredentials(t *testing.T) {
 }
 
 // The mirror rule must survive the policy composition: a pull-mirrored repository refuses updates even from an authenticated writer, before any upstream contact.
+// fakeSource is a mirror source where only the owners in sourceOwners exist; it records every request.
+func fakeSource(t *testing.T, sourceOwners ...string) (*httptest.Server, func() []string) {
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		for _, o := range sourceOwners {
+			if r.URL.Path == "/api/organizations/"+o+"/overview" {
+				w.Write([]byte(`{"name":"` + o + `"}`))
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(paths)
+	}
+}
+
+// The mirror rule must survive the policy composition: a pull-mirrored repository refuses updates even from an authenticated writer, before any repository is fetched from the source.
 func TestPullMirroredReposStayReadOnlyForAuthenticatedWriters(t *testing.T) {
-	var hits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); http.NotFound(w, r) }))
-	t.Cleanup(upstream.Close)
+	upstream, requests := fakeSource(t, "alice")
 	cfg := testConfig(t)
 	cfg.PullMirrorURL = upstream.URL
 	ts := newTestServer(t, cfg)
 	ndjson := "{\"key\":\"header\",\"value\":{\"summary\":\"edit\"}}\n" +
 		"{\"key\":\"file\",\"value\":{\"content\":\"x\",\"path\":\"README.md\",\"encoding\":\"utf-8\"}}\n"
 	res := request(t, http.MethodPost, ts.URL+"/api/models/alice/tiny/commit/main", "application/x-ndjson", ndjson, "Authorization", "Bearer t0k3n")
-	if res.StatusCode != http.StatusForbidden || hits.Load() != 0 {
-		t.Errorf("authenticated commit to pull-mirrored repo: %d, upstream hits %d", res.StatusCode, hits.Load())
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("authenticated commit to pull-mirrored repo: %d", res.StatusCode)
+	}
+	for _, p := range requests() {
+		if !strings.HasSuffix(p, "/overview") {
+			t.Errorf("source asked for %s before refusing the write", p)
+		}
+	}
+	res = request(t, http.MethodPost, ts.URL+"/api/repos/create", "application/json", `{"type":"model","name":"new","organization":"alice"}`, "Authorization", "Bearer t0k3n")
+	if body := readAll(t, res); res.StatusCode != http.StatusForbidden || !strings.Contains(body, "exists on the mirror source") {
+		t.Errorf("create under a source owner: %d %s", res.StatusCode, body)
+	}
+}
+
+// Owners the source does not have are local: repositories are created and written here, and stay so.
+func TestOwnersMissingAtTheSourceAreLocal(t *testing.T) {
+	upstream, requests := fakeSource(t, "alice")
+	cfg := testConfig(t)
+	cfg.PullMirrorURL = upstream.URL
+	ts := newTestServer(t, cfg)
+	auth := []string{"Authorization", "Bearer t0k3n"}
+	res := request(t, http.MethodPost, ts.URL+"/api/repos/create", "application/json", `{"type":"space","name":"demo","organization":"team","sdk":"gradio"}`, auth...)
+	if body := readAll(t, res); res.StatusCode != http.StatusOK {
+		t.Fatalf("create under a local owner: %d %s", res.StatusCode, body)
+	}
+	ndjson := "{\"key\":\"header\",\"value\":{\"summary\":\"edit\"}}\n" +
+		"{\"key\":\"file\",\"value\":{\"content\":\"hi\",\"path\":\"README.md\",\"encoding\":\"utf-8\"}}\n"
+	res = request(t, http.MethodPost, ts.URL+"/api/spaces/team/demo/commit/main", "application/x-ndjson", ndjson, auth...)
+	if body := readAll(t, res); res.StatusCode != http.StatusOK {
+		t.Fatalf("commit to a local repository: %d %s", res.StatusCode, body)
+	}
+	res = request(t, http.MethodGet, ts.URL+"/spaces/team/demo/resolve/main/README.md", "", "")
+	if body := readAll(t, res); body != "hi" {
+		t.Errorf("README %q", body)
+	}
+	// The owner is asked about once, and no repository of it is ever fetched from the source.
+	lookups := 0
+	for _, p := range requests() {
+		if strings.Contains(p, "/team/") && strings.HasSuffix(p, "/overview") {
+			lookups++
+		} else if strings.Contains(p, "team") {
+			t.Errorf("source asked for %s", p)
+		}
+	}
+	if lookups != 2 { // users, then organizations
+		t.Errorf("%d owner lookups, want 2", lookups)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.DataDir, "mirror-namespaces.json"))
+	if err != nil || !strings.Contains(string(data), `"team": "local"`) {
+		t.Errorf("claim not saved: %s %v", data, err)
+	}
+
+	// After a restart the claim holds without asking the source again, even if the owner appeared there.
+	upstream2, requests2 := fakeSource(t, "alice", "team")
+	cfg.PullMirrorURL = upstream2.URL
+	ts2 := newTestServer(t, cfg)
+	res = request(t, http.MethodPost, ts2.URL+"/api/spaces/team/demo/commit/main", "application/x-ndjson", strings.Replace(ndjson, `"hi"`, `"again"`, 1), auth...)
+	if res.StatusCode != http.StatusOK || len(requests2()) != 0 {
+		t.Errorf("commit after restart: %d, source asked %v", res.StatusCode, requests2())
+	}
+}
+
+// Repositories created before the mirror was enabled keep working under an owner the source also has,
+// unless the source has that very repository.
+func TestLocalRepositoriesSurviveEnablingTheMirror(t *testing.T) {
+	cfg := testConfig(t)
+	ts := newTestServer(t, cfg)
+	auth := []string{"Authorization", "Bearer t0k3n"}
+	ndjson := "{\"key\":\"header\",\"value\":{\"summary\":\"edit\"}}\n" +
+		"{\"key\":\"file\",\"value\":{\"content\":\"v1\",\"path\":\"README.md\",\"encoding\":\"utf-8\"}}\n"
+	for _, name := range []string{"old", "shared"} {
+		res := request(t, http.MethodPost, ts.URL+"/api/repos/create", "application/json", `{"type":"model","name":"`+name+`","organization":"alice"}`, auth...)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("create alice/%s without a mirror: %d", name, res.StatusCode)
+		}
+		if res := request(t, http.MethodPost, ts.URL+"/api/models/alice/"+name+"/commit/main", "application/x-ndjson", ndjson, auth...); res.StatusCode != http.StatusOK {
+			t.Fatalf("commit alice/%s: %d", name, res.StatusCode)
+		}
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/organizations/alice/overview", "/api/models/alice/shared":
+			w.Write([]byte(`{}`))
+		case "/api/models/alice/old":
+			http.Error(w, "Repository not found", http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	cfg.PullMirrorURL = upstream.URL
+	ts = newTestServer(t, cfg)
+	res := request(t, http.MethodGet, ts.URL+"/alice/old/resolve/main/README.md", "", "")
+	if body := readAll(t, res); res.StatusCode != http.StatusOK || body != "v1" {
+		t.Errorf("read a local repository after enabling the mirror: %d %q", res.StatusCode, body)
+	}
+	res = request(t, http.MethodPost, ts.URL+"/api/models/alice/old/commit/main", "application/x-ndjson", strings.Replace(ndjson, "v1", "v2", 1), auth...)
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("commit to a local repository after enabling the mirror: %d %s", res.StatusCode, readAll(t, res))
+	}
+	res = request(t, http.MethodPost, ts.URL+"/api/models/alice/shared/commit/main", "application/x-ndjson", ndjson, auth...)
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("commit to a repository the source has: %d", res.StatusCode)
+	}
+	data, _ := os.ReadFile(filepath.Join(cfg.DataDir, "mirror-namespaces.json"))
+	if !strings.Contains(string(data), `"repo:alice/old": "local"`) || !strings.Contains(string(data), `"repo:alice/shared": "source"`) {
+		t.Errorf("decisions not saved: %s", data)
+	}
+}
+
+func TestNamespaceOwner(t *testing.T) {
+	for name, want := range map[string]string{"org/m": "org", "datasets/org/d": "org", "spaces/org/s": "org", "/org/m": "org"} {
+		if got := owner(name); got != want {
+			t.Errorf("owner(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 

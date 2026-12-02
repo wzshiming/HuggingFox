@@ -27,7 +27,7 @@ import (
 var (
 	// Anonymous writes answer 403, as hfd's permission layer did, so git and browsers are not prompted for credentials.
 	errAnonymousWrite = fmt.Errorf("writes require authentication: %w", iofs.ErrPermission)
-	errReadOnlyMirror = fmt.Errorf("pull-only mirror is read-only: %w", iofs.ErrPermission)
+	errReadOnlyMirror = fmt.Errorf("its owner exists on the mirror source, so it is a read-only mirror; create repositories under an owner the source does not have: %w", iofs.ErrPermission)
 )
 
 // hooks is the single-operator policy over hfd's hook points, after upstream's default hooks:
@@ -39,7 +39,8 @@ type hooks struct {
 	proxyToken string
 	pullTTL    time.Duration
 	lastPull   sync.Map
-	onChange   func() // after a push, so cached storage figures refresh
+	onChange   func()      // after a push, so cached storage figures refresh
+	namespaces *namespaces // which owners a pull mirror takes from its source; nil without one
 }
 
 func requireWriter(ctx context.Context) error {
@@ -203,6 +204,9 @@ func (h *hooks) createRepo(ctx context.Context, repoName string, request backend
 	if err != nil {
 		_ = repo.Remove()
 		return nil, fmt.Errorf("create initial commit: %w", err)
+	}
+	if h.namespaces != nil {
+		h.namespaces.claim(repoName)
 	}
 	return []receive.RefUpdate{repo.RefUpdate(receive.ZeroHash, commitHash, "refs/heads/"+defaultBranch)}, nil
 }

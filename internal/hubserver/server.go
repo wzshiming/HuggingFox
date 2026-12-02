@@ -24,6 +24,7 @@ import (
 	backendlfs "github.com/matrixhub-ai/hfd/pkg/backend/lfs"
 	backendssh "github.com/matrixhub-ai/hfd/pkg/backend/ssh"
 	"github.com/matrixhub-ai/hfd/pkg/mirror"
+	"github.com/matrixhub-ai/hfd/pkg/repository"
 	pkgssh "github.com/matrixhub-ai/hfd/pkg/ssh"
 	"github.com/matrixhub-ai/hfd/pkg/storage"
 	xetauth "github.com/wzshiming/xet/auth"
@@ -171,6 +172,9 @@ func newHTTPHandler(st *storage.Storage, m *mirror.Mirror, auth *authenticate.Au
 	}
 	if mg != nil {
 		api = mg.handler(api)
+	}
+	if h.namespaces != nil {
+		api = h.namespaces.explainSourceOwners(api)
 	}
 	authn := authenticate.NewHandler(
 		authenticate.WithNext(api),
@@ -380,13 +384,33 @@ func newMirror(ctx context.Context, cfg Config, st *storage.Storage, h *hooks, c
 	}
 	if base := strings.TrimSuffix(cfg.PullMirrorURL, "/"); base != "" {
 		slog.InfoContext(ctx, "Pull mirror enabled", "policy", cfg.ProxyPullPolicy)
-		opts = append(opts, mirror.WithMirrorSourceFunc(remoteFor(base)))
+		ns, err := newNamespaces(base, cfg.ProxyToken, filepath.Join(cfg.DataDir, "mirror-namespaces.json"))
+		if err != nil {
+			return nil, fmt.Errorf("load mirror namespaces: %w", err)
+		}
+		ns.existsLocally = func(repoName string) bool {
+			p := repository.ResolvePath(repoName)
+			return p != "" && repository.IsRepository(st.RepositoriesFS(), p)
+		}
+		h.namespaces = ns
+		opts = append(opts, mirror.WithMirrorSourceFunc(sourceFor(base, ns)))
 	}
 	if base := strings.TrimSuffix(cfg.PushMirrorURL, "/"); base != "" {
 		slog.InfoContext(ctx, "Push mirror enabled")
 		opts = append(opts, mirror.WithMirrorDestinationFunc(remoteFor(base)))
 	}
 	return mirror.NewMirror(opts...)
+}
+
+// sourceFor mirrors the repositories of owners that exist at the source; other owners are local.
+func sourceFor(base string, ns *namespaces) func(context.Context, string) (string, bool, error) {
+	return func(ctx context.Context, repoName string) (string, bool, error) {
+		src, err := ns.fromSource(ctx, repoName)
+		if err != nil || !src {
+			return "", false, err
+		}
+		return base + "/" + strings.TrimPrefix(repoName, "/"), true, nil
+	}
 }
 
 func remoteFor(base string) func(context.Context, string) (string, bool, error) {
