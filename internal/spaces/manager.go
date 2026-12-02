@@ -133,6 +133,8 @@ func (m *Manager) Runtime(id string) Runtime {
 
 // Reconcile adopts Space instances left running by an earlier process.
 func (m *Manager) Reconcile(ctx context.Context) error {
+	// Downloads a stopped hub left behind; running apps live elsewhere.
+	_ = os.RemoveAll(filepath.Join(m.cfg.WorkDir, "build"))
 	found, err := m.rn.adopt(ctx)
 	if err != nil {
 		return err
@@ -218,8 +220,15 @@ func (m *Manager) run(ctx context.Context, id string, gen int) {
 	}
 	m.update(id, gen, func(s *space) { s.sha = sha })
 	fmt.Fprintf(log, "Fetching %s@%s\n", id, sha)
-	dir := filepath.Join(m.cfg.WorkDir, "build", sub)
-	if err := os.RemoveAll(dir); err != nil {
+	// Each run downloads into a directory of its own: a restart's new run must not share it with the
+	// run it replaces, which removes its directory when it ends.
+	buildRoot := filepath.Join(m.cfg.WorkDir, "build")
+	if err := os.MkdirAll(buildRoot, 0o755); err != nil {
+		m.fail(id, gen, StageBuildError, err)
+		return
+	}
+	dir, err := os.MkdirTemp(buildRoot, sub+"-")
+	if err != nil {
 		m.fail(id, gen, StageBuildError, err)
 		return
 	}
@@ -251,6 +260,7 @@ func (m *Manager) run(ctx context.Context, id string, gen int) {
 	}
 
 	inst, err := m.rn.start(ctx, &job{id: id, sub: sub, sha: sha, dir: dir, files: files, card: card, mounts: mounts, log: log})
+	_ = os.RemoveAll(dir) // the runner has taken what it needs
 	if err != nil {
 		if ctx.Err() == nil {
 			m.fail(id, gen, stageOf(err), err)

@@ -259,20 +259,35 @@ func TestSpaceLifecycle(t *testing.T) {
 		t.Errorf("build logs %q", rec.Body)
 	}
 
-	// Restart starts a new instance; pause stops it.
+	// Restart starts a new instance from a fresh download of its own; pause stops it.
 	rec = httptest.NewRecorder()
 	api.ServeHTTP(rec, authed(httptest.NewRequest(http.MethodPost, "/api/spaces/alice/demo/restart", nil)))
 	waitStage(t, m, "alice/demo", StageRunning)
+	// Restarting while running: the replaced run, ending, must not remove the new run's files.
+	rec = httptest.NewRecorder()
+	api.ServeHTTP(rec, authed(httptest.NewRequest(http.MethodPost, "/api/spaces/alice/demo/restart", nil)))
+	waitStage(t, m, "alice/demo", StageRunning)
+	rn.mu.Lock()
+	jobs, starts := slices.Clone(rn.jobs), slices.Clone(rn.files)
+	rn.mu.Unlock()
+	for i, onDisk := range starts {
+		if !slices.Equal(onDisk, []string{"README.md", "app.py", "sub/data.txt"}) {
+			t.Errorf("start %d got files %v", i, onDisk)
+		}
+	}
+	if len(jobs) != 3 || jobs[1].dir == jobs[2].dir {
+		t.Errorf("runs share a build directory: %d jobs", len(jobs))
+	}
 	rec = httptest.NewRecorder()
 	api.ServeHTTP(rec, authed(httptest.NewRequest(http.MethodPost, "/api/spaces/alice/demo/pause", nil)))
 	if !strings.Contains(rec.Body.String(), `"stage":"PAUSED"`) {
 		t.Errorf("pause: %s", rec.Body)
 	}
 	rn.mu.Lock()
-	running, stopped := rn.running["r2"], slices.Clone(rn.stopped)
+	running, stopped := rn.running["r3"], slices.Clone(rn.stopped)
 	rn.mu.Unlock()
 	if running || !slices.Contains(stopped, "alice/demo") {
-		t.Errorf("after pause: r2 running %v, stopped %v", running, stopped)
+		t.Errorf("after pause: r3 running %v, stopped %v", running, stopped)
 	}
 	res = httptest.NewRecorder()
 	m.AppProxy().ServeHTTP(res, httptest.NewRequest(http.MethodGet, "http://alice-demo.localhost:7860/", nil))
