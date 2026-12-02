@@ -85,15 +85,21 @@ func (r *hostRunner) spaceDir(sub string) string { return filepath.Join(r.cfg.Wo
 func (r *hostRunner) mounts() bool { return hfMountNFSTool.supported() }
 
 func (r *hostRunner) hardware() string {
-	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+	exists := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	switch {
+	case runtime.GOOS == "darwin" && runtime.GOARCH == "arm64":
 		return "local-mps"
+	case exists("/dev/nvidiactl"):
+		return "local-nvidia"
+	case exists("/dev/kfd"):
+		return "local-amd"
 	}
 	return "local-cpu"
 }
 
 func (r *hostRunner) start(ctx context.Context, j *job) (instance, error) {
 	if j.card.SDK == "docker" {
-		return instance{}, atStage(StageConfigError, errors.New("docker Spaces need the Docker runner (--spaces-runner docker)"))
+		return instance{}, atStage(StageConfigError, errors.New("docker Spaces are not supported: Spaces run as processes on this computer, without Docker"))
 	}
 	base := r.spaceDir(j.sub)
 	if err := r.stop(ctx, j.id); err != nil {
@@ -256,7 +262,7 @@ func (r *hostRunner) prepare(ctx context.Context, j *job, base string) (string, 
 	return envHash, nil
 }
 
-// sdkPackages is what a Space's SDK adds on top of its requirements, as the generated Dockerfile installs.
+// sdkPackages is what a Space's SDK adds on top of its requirements, as huggingface.co does.
 func sdkPackages(c Card) []string {
 	pin := func(pkg string) string {
 		if c.SDKVersion == "" {

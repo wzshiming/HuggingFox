@@ -54,7 +54,7 @@ export interface RepoSummary {
 	runtime?: SpaceRuntime;
 }
 
-// The local runner reports hardware "local" and the repositories it mounted into the container.
+// The local runner reports hardware "local" and the repositories it mounted for the app.
 export interface SpaceRuntime {
 	stage?: string;
 	hardware?: { current?: string | null; requested?: string | null };

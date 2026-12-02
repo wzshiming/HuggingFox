@@ -22,8 +22,6 @@ import (
 	"time"
 
 	"github.com/matrixhub-ai/hfd/pkg/authenticate"
-
-	"github.com/wzshiming/HuggingFox/internal/spaces"
 )
 
 const indexHTML = "<!doctype html><html><body>fox</body></html>"
@@ -981,11 +979,14 @@ func TestServeFailsFastOnPortConflictAndReleasesTheOtherListener(t *testing.T) {
 	assertFree(t, cfg.Addr)
 }
 
-func TestSpacesNeedAReachableDocker(t *testing.T) {
+// A Spaces address turns Spaces on: the runtime routes answer from the runner, with no Space started.
+func TestSpacesEnabledByAddr(t *testing.T) {
 	cfg := testConfig(t)
-	cfg.SpacesDocker = filepath.Join(t.TempDir(), "missing.sock")
-	if _, err := New(context.Background(), cfg, webFS()); err == nil || !strings.Contains(err.Error(), "Docker at") {
-		t.Errorf("New with an unreachable Docker: %v", err)
+	cfg.SpacesAddr = "127.0.0.1:0"
+	ts := newTestServer(t, cfg)
+	res := request(t, http.MethodGet, ts.URL+"/api/spaces/alice/demo/runtime", "", "")
+	if body := readAll(t, res); !strings.Contains(body, `"requested":"local"`) || !strings.Contains(body, `"stage":"STOPPED"`) {
+		t.Errorf("runtime with Spaces on: %d %s", res.StatusCode, body)
 	}
 }
 
@@ -1040,14 +1041,5 @@ func TestManagementRoutesNeedAnOperator(t *testing.T) {
 	res = request(t, http.MethodGet, ts.URL+"/api/models/alice/tiny/storage", "", "")
 	if body := readAll(t, res); res.StatusCode != http.StatusOK || !strings.Contains(body, `"git":`) {
 		t.Errorf("repo storage: %d %s", res.StatusCode, body)
-	}
-}
-
-func TestSpacesRejectBothGPUVendors(t *testing.T) {
-	cfg := testConfig(t)
-	cfg.SpacesDocker = filepath.Join(t.TempDir(), "docker.sock")
-	cfg.SpacesGPUs, cfg.SpacesAMDGPUs = "all", "all"
-	if _, err := New(context.Background(), cfg, webFS()); !errors.Is(err, spaces.ErrTwoGPUVendors) {
-		t.Errorf("New with NVIDIA and AMD GPUs: %v", err)
 	}
 }

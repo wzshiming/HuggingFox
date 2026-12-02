@@ -39,40 +39,18 @@ func TestParseCardDefaultsAndValidation(t *testing.T) {
 	}
 }
 
-func TestGeneratedDockerfiles(t *testing.T) {
-	none := func(string) bool { return false }
-	all := func(string) bool { return true }
-
-	gradio := Card{SDK: "gradio", SDKVersion: "5.31.0", AppFile: "app.py", PythonVersion: "3.10"}.dockerfile(none, false)
-	for _, want := range []string{"FROM python:3.10-slim", "ARG PIP_EXTRA_INDEX_URL", `pip install "gradio[oauth,mcp]==5.31.0" spaces huggingface_hub requests`, "GRADIO_SERVER_NAME=0.0.0.0", `CMD ["python", "app.py"]`} {
-		if !strings.Contains(gradio, want) {
-			t.Errorf("gradio Dockerfile lacks %q:\n%s", want, gradio)
-		}
-	}
-	if strings.Contains(gradio, "apt-get") || strings.Contains(gradio, "requirements") {
-		t.Errorf("gradio Dockerfile installs what the Space does not ask for:\n%s", gradio)
-	}
-
-	streamlit := Card{SDK: "streamlit", AppFile: "src/app.py", PythonVersion: "3.11"}.dockerfile(all, true)
-	for _, want := range []string{
-		"FROM python:3.11-slim",
-		"apt-get install -y --no-install-recommends git git-lfs $(grep -v '^#' /tmp/packages.txt",
-		"pip install -r /tmp/pre-requirements.txt",
-		"pip install -r /tmp/requirements.txt",
-		`pip install "streamlit" huggingface_hub requests`,
-		`CMD ["streamlit", "run", "src/app.py", "--server.port=7860"`,
+func TestSDKPackages(t *testing.T) {
+	for _, tc := range []struct {
+		card Card
+		want []string
+	}{
+		{Card{SDK: "gradio", SDKVersion: "5.31.0"}, []string{"gradio[oauth,mcp]==5.31.0", "spaces", "huggingface_hub", "requests"}},
+		{Card{SDK: "streamlit"}, []string{"streamlit", "huggingface_hub", "requests"}},
+		{Card{SDK: "static"}, nil},
 	} {
-		if !strings.Contains(streamlit, want) {
-			t.Errorf("streamlit Dockerfile lacks %q:\n%s", want, streamlit)
+		if got := sdkPackages(tc.card); !slices.Equal(got, tc.want) {
+			t.Errorf("sdkPackages(%+v) = %q, want %q", tc.card, got, tc.want)
 		}
-	}
-	if strings.Index(streamlit, "requirements.txt") > strings.Index(streamlit, "COPY . .") {
-		t.Error("dependencies must install before the sources are copied, so edits keep the layer cache")
-	}
-
-	static := Card{SDK: "static", AppFile: "site/index.html", PythonVersion: "3.10"}.dockerfile(all, false)
-	if !strings.Contains(static, `"--directory", "site"`) || strings.Contains(static, "apt-get") {
-		t.Errorf("static Dockerfile:\n%s", static)
 	}
 }
 
@@ -84,33 +62,6 @@ func TestSubdomain(t *testing.T) {
 	} {
 		if got := Subdomain(id); got != want {
 			t.Errorf("Subdomain(%q) = %q, want %q", id, got, want)
-		}
-	}
-}
-
-func TestLookupUser(t *testing.T) {
-	dir := t.TempDir()
-	passwdFile, groupFile = filepath.Join(dir, "passwd"), filepath.Join(dir, "group")
-	t.Cleanup(func() { passwdFile, groupFile = "/etc/passwd", "/etc/group" })
-	os.WriteFile(passwdFile, []byte("root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000::/home/user:/bin/bash\n"), 0o644)
-	os.WriteFile(groupFile, []byte("root:x:0:\nstaff:x:50:\n"), 0o644)
-	for spec, want := range map[string][3]any{
-		"":           {0, 0, "/root"},
-		"root":       {0, 0, "/root"},
-		"user":       {1000, 1000, "/home/user"},
-		"1000":       {1000, 1000, "/home/user"},
-		"user:staff": {1000, 50, "/home/user"},
-		"2000":       {2000, 2000, "/"},
-		"2000:3000":  {2000, 3000, "/"},
-	} {
-		uid, gid, home, err := lookupUser(spec)
-		if err != nil || uid != want[0] || gid != want[1] || home != want[2] {
-			t.Errorf("lookupUser(%q) = %d %d %q %v, want %v", spec, uid, gid, home, err, want)
-		}
-	}
-	for _, spec := range []string{"nobody", "user:nogroup"} {
-		if _, _, _, err := lookupUser(spec); err == nil {
-			t.Errorf("lookupUser(%q) accepted", spec)
 		}
 	}
 }

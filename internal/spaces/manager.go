@@ -1,4 +1,4 @@
-// Package spaces builds and runs the hub's Spaces locally: as Docker containers, or as processes on the host.
+// Package spaces runs the hub's Spaces as processes on this computer, each in its own uv-made Python environment.
 package spaces
 
 import (
@@ -29,23 +29,15 @@ const (
 )
 
 type Config struct {
-	Runner       string            // "docker" (default) or "host"
-	Docker       string            // Engine API socket
-	Network      string            // network Space containers join; the hub must reach them on it
-	BuildNetwork string            // network for build steps, e.g. host behind a local proxy; Docker's default when empty
-	HubURL       string            // hub base URL as seen from inside Space containers (their HF_ENDPOINT)
-	URLTemplate  string            // public app URL, with {subdomain} replaced, e.g. http://{subdomain}.localhost:7860
-	HFMount      string            // hf-mount-fuse binary; empty disables mounting linked repositories
-	Entrypoint   string            // static huggingfox binary copied into containers that mount
-	WorkDir      string            // scratch space for build contexts
-	BuildArgs    map[string]string // passed to every build, e.g. PIP_EXTRA_INDEX_URL
-	StartupWait  time.Duration     // how long an app may take to listen; 0 means 30 minutes
-	GPUs         string            // NVIDIA GPUs for Space containers: "all" or device IDs; empty for none
-	AMDGPUs      string            // AMD GPUs through ROCm: "all" or /dev/dri render nodes (renderD128,...); empty for none
-	CUDAShim     bool              // map CUDA calls to the CPU in containers without a usable GPU
-	ExtraEnv     []string          // added to every Space container, e.g. HSA_OVERRIDE_GFX_VERSION
-	ToolsDir     string            // host runner: downloaded uv and hf-mount, and their caches
-	Sandbox      bool              // host runner on macOS: run each app under sandbox-exec
+	HubURL      string            // hub base URL as Space apps reach it (their HF_ENDPOINT)
+	URLTemplate string            // public app URL, with {subdomain} replaced, e.g. http://{subdomain}.localhost:7860
+	WorkDir     string            // where Spaces, their environments and the downloaded tools live
+	BuildArgs   map[string]string // PIP_INDEX_URL and PIP_EXTRA_INDEX_URL for installing a Space's requirements
+	StartupWait time.Duration     // how long an app may take to listen; 0 means 30 minutes
+	CUDAShim    bool              // map CUDA calls to MPS or the CPU when there is no usable CUDA GPU
+	ExtraEnv    []string          // added to every Space's environment
+	ToolsDir    string            // downloaded uv and hf-mount-nfs, and their caches; WorkDir/tools when empty
+	Sandbox     bool              // on macOS, run each app under sandbox-exec
 }
 
 // Runtime is the Hub's SpaceRuntime.
@@ -82,26 +74,16 @@ type Manager struct {
 	mu     sync.Mutex
 	spaces map[string]*space // by repository id
 	bySub  map[string]*space
-	// How often a running container is checked; also the startup probe interval.
+	// How often a running app is checked; also the startup probe interval.
 	watchEvery time.Duration
 }
 
-// ErrTwoGPUVendors rejects a configuration passing both NVIDIA and AMD GPUs.
-var ErrTwoGPUVendors = errors.New("spaces: NVIDIA and AMD GPUs cannot both be passed to Space containers")
-
 func NewManager(cfg Config, hub http.Handler) *Manager {
-	if cfg.Network == "" {
-		cfg.Network = "bridge"
-	}
 	if cfg.StartupWait == 0 {
 		cfg.StartupWait = 30 * time.Minute
 	}
 	m := &Manager{cfg: cfg, hub: newHubClient(hub), spaces: map[string]*space{}, bySub: map[string]*space{}, watchEvery: 5 * time.Second}
-	if cfg.Runner == "host" {
-		m.rn = newHostRunner(cfg, m.host)
-	} else {
-		m.rn = &dockerRunner{cfg: cfg, docker: NewDocker(cfg.Docker), host: m.host}
-	}
+	m.rn = newHostRunner(cfg, m.host)
 	return m
 }
 
@@ -164,7 +146,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 		runCtx, cancel := context.WithCancel(context.Background())
 		s.cancel = cancel
 		m.mu.Unlock()
-		slog.InfoContext(ctx, "Adopted running Space", "space", a.id, "instance", shortID(a.ref))
+		slog.InfoContext(ctx, "Adopted running Space", "space", a.id, "instance", a.ref)
 		go m.watch(runCtx, a.id, gen)
 	}
 	return nil
@@ -188,7 +170,7 @@ func (m *Manager) Restart(id string) Runtime {
 	return m.Runtime(id)
 }
 
-// Pause stops a Space and removes its container.
+// Pause stops a Space's app.
 func (m *Manager) Pause(ctx context.Context, id string) (Runtime, error) {
 	m.mu.Lock()
 	s := m.get(id)

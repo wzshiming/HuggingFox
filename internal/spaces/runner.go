@@ -29,7 +29,7 @@ type adopted struct {
 	instance
 }
 
-// runner is the platform part of running Spaces: Docker containers or host processes.
+// runner starts and stops Space apps; hostRunner runs them as processes, tests fake it.
 type runner interface {
 	// start builds or prepares the Space and starts its app. Errors carrying a stage (stageError) set it.
 	start(ctx context.Context, j *job) (instance, error)

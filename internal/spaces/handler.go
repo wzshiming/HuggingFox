@@ -171,7 +171,7 @@ func (r *recorder) Write(p []byte) (int, error) {
 	return r.body.Write(p)
 }
 
-// AppProxy routes <subdomain>.<anything> to the container of the running Space with that subdomain.
+// AppProxy routes <subdomain>.<anything> to the app of the running Space with that subdomain.
 // Each Space gets its own origin, so its scripts cannot read the hub's tokens.
 func (m *Manager) AppProxy() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

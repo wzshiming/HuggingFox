@@ -59,7 +59,7 @@ http.server.HTTPServer((os.environ["GRADIO_SERVER_NAME"], int(os.environ["GRADIO
 	})
 	t.Setenv("HUGGINGFOX_TOKEN", "secret")
 	work := t.TempDir()
-	m := NewManager(Config{Runner: "host", HubURL: "http://127.0.0.1:8080", URLTemplate: "http://{subdomain}.localhost:7860", WorkDir: work, CUDAShim: true}, hub)
+	m := NewManager(Config{HubURL: "http://127.0.0.1:8080", URLTemplate: "http://{subdomain}.localhost:7860", WorkDir: work, CUDAShim: true}, hub)
 	m.rn.(*hostRunner).tools.found["uv"] = uv
 	m.watchEvery = 50 * time.Millisecond
 	t.Cleanup(func() { m.Pause(context.Background(), "alice/demo") })
@@ -106,7 +106,7 @@ http.server.HTTPServer((os.environ["GRADIO_SERVER_NAME"], int(os.environ["GRADIO
 	}
 
 	// A second hub adopts the running app.
-	m2 := NewManager(Config{Runner: "host", WorkDir: work}, hub)
+	m2 := NewManager(Config{WorkDir: work}, hub)
 	if err := m2.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestHostRunnerReportsExitsAndRefusesDocker(t *testing.T) {
 		"README.md": "---\nsdk: gradio\n---\n",
 		"app.py":    "import sys\nprint('boom', flush=True)\nsys.exit(3)\n",
 	})
-	m := NewManager(Config{Runner: "host", WorkDir: t.TempDir(), StartupWait: 10 * time.Second}, hub)
+	m := NewManager(Config{WorkDir: t.TempDir(), StartupWait: 10 * time.Second}, hub)
 	m.rn.(*hostRunner).tools.found["uv"] = uv
 	m.Restart("alice/demo")
 	rt := waitStage(t, m, "alice/demo", StageRuntimeError, StageRunning)
@@ -146,10 +146,10 @@ func TestHostRunnerReportsExitsAndRefusesDocker(t *testing.T) {
 		t.Errorf("stage %s: %q", rt.Stage, rt.ErrorMessage)
 	}
 
-	m = NewManager(Config{Runner: "host", WorkDir: t.TempDir()}, fakeHub(t, 7860))
+	m = NewManager(Config{WorkDir: t.TempDir()}, fakeHubFiles(t, map[string]string{"README.md": "---\nsdk: docker\n---\n"}))
 	m.Restart("alice/demo")
 	rt = waitStage(t, m, "alice/demo", StageConfigError, StageBuildError, StageRunning)
-	if rt.Stage != StageConfigError || !strings.Contains(rt.ErrorMessage, "Docker runner") {
+	if rt.Stage != StageConfigError || !strings.Contains(rt.ErrorMessage, "docker Spaces are not supported") {
 		t.Errorf("docker Space on the host: %s %q", rt.Stage, rt.ErrorMessage)
 	}
 }

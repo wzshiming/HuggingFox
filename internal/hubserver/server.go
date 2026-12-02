@@ -2,7 +2,6 @@
 package hubserver
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -99,7 +98,7 @@ func New(ctx context.Context, cfg Config, webFS fs.FS) (*Server, error) {
 		slog.WarnContext(ctx, "No token, password or sign key is configured: nobody can sign in or write; set -token (HUGGINGFOX_TOKEN)")
 	}
 	s := &Server{cfg: cfg, mirror: m, shutdownGrace: 5 * time.Second}
-	if cfg.SpacesDocker != "" || cfg.SpacesRunner == "host" {
+	if cfg.SpacesAddr != "" {
 		// The runner reads Spaces through the finished chain, so mirrors pull and LFS resolves as for any client.
 		s.spaces, err = newSpaces(ctx, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }))
 		if err != nil {
@@ -447,35 +446,17 @@ func hostKey(ctx context.Context, cfg Config) (pkgssh.Signer, error) {
 
 // newSpaces prepares the Space runner and adopts Spaces a previous run left running.
 func newSpaces(ctx context.Context, cfg Config, hubHandler http.Handler) (*spaces.Manager, error) {
-	switch cfg.SpacesRunner {
-	case "", "docker", "host":
-	default:
-		return nil, fmt.Errorf("unknown Spaces runner %q: want docker or host", cfg.SpacesRunner)
-	}
-	hubURL := cfg.SpacesHubURL
-	if hubURL == "" {
-		hubURL = cfg.HostURL
+	hubURL, err := cfg.localURL()
+	if err != nil {
+		return nil, err
 	}
 	scfg := spaces.Config{
-		Runner:       cfg.SpacesRunner,
-		Sandbox:      cfg.SpacesSandbox,
-		Docker:       cfg.SpacesDocker,
-		Network:      cfg.SpacesNetwork,
-		BuildNetwork: cfg.SpacesBuildNetwork,
-		GPUs:         cfg.SpacesGPUs,
-		AMDGPUs:      cfg.SpacesAMDGPUs,
-		CUDAShim:     cfg.SpacesCUDAShim,
-		HubURL:       strings.TrimSuffix(hubURL, "/"),
-		URLTemplate:  cfg.SpacesURLTemplate,
-		WorkDir:      filepath.Join(cfg.DataDir, "spaces"),
-		BuildArgs:    map[string]string{},
-	}
-	if cfg.SpacesGPUs != "" && cfg.SpacesAMDGPUs != "" {
-		return nil, spaces.ErrTwoGPUVendors
-	}
-	// ROCm needs this on GPUs it does not officially support; pass the hub's setting through.
-	if v := os.Getenv("HSA_OVERRIDE_GFX_VERSION"); v != "" && cfg.SpacesAMDGPUs != "" {
-		scfg.ExtraEnv = append(scfg.ExtraEnv, "HSA_OVERRIDE_GFX_VERSION="+v)
+		HubURL:      hubURL,
+		URLTemplate: cfg.SpacesURLTemplate,
+		WorkDir:     filepath.Join(cfg.DataDir, "spaces"),
+		BuildArgs:   map[string]string{},
+		CUDAShim:    cfg.SpacesCUDAShim,
+		Sandbox:     cfg.SpacesSandbox,
 	}
 	if cfg.SpacesPipIndexURL != "" {
 		scfg.BuildArgs["PIP_INDEX_URL"] = cfg.SpacesPipIndexURL
@@ -483,26 +464,11 @@ func newSpaces(ctx context.Context, cfg Config, hubHandler http.Handler) (*space
 	if cfg.SpacesPipExtraIndexURL != "" {
 		scfg.BuildArgs["PIP_EXTRA_INDEX_URL"] = cfg.SpacesPipExtraIndexURL
 	}
-	if cfg.SpacesHFMount != "" && cfg.SpacesRunner != "host" {
-		self, err := os.Executable()
-		if _, statErr := os.Stat(cfg.SpacesHFMount); statErr != nil || err != nil {
-			slog.WarnContext(ctx, "Spaces will download linked repositories instead of mounting them", "hf-mount", cfg.SpacesHFMount, "error", errors.Join(statErr, err))
-		} else {
-			scfg.HFMount, scfg.Entrypoint = cfg.SpacesHFMount, self
-		}
-	}
 	m := spaces.NewManager(scfg, hubHandler)
-	if cfg.SpacesRunner == "host" {
-		if err := m.Reconcile(ctx); err != nil {
-			return nil, fmt.Errorf("Spaces: adopt running Spaces: %w", err)
-		}
-		slog.InfoContext(ctx, "Spaces enabled on this computer", "hub", scfg.HubURL, "apps", cfg.SpacesURLTemplate, "sandbox", scfg.Sandbox && runtime.GOOS == "darwin", "dir", scfg.WorkDir)
-		return m, nil
-	}
 	if err := m.Reconcile(ctx); err != nil {
-		return nil, fmt.Errorf("Spaces: Docker at %s: %w", cfg.SpacesDocker, err)
+		return nil, fmt.Errorf("Spaces: adopt running Spaces: %w", err)
 	}
-	slog.InfoContext(ctx, "Spaces enabled", "docker", cfg.SpacesDocker, "network", cmp.Or(scfg.Network, "bridge"), "hub", scfg.HubURL, "apps", cfg.SpacesURLTemplate, "mounts", scfg.HFMount != "")
+	slog.InfoContext(ctx, "Spaces enabled", "apps", cfg.SpacesURLTemplate, "hub", scfg.HubURL, "sandbox", scfg.Sandbox && runtime.GOOS == "darwin", "dir", scfg.WorkDir)
 	return m, nil
 }
 

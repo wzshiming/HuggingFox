@@ -1,7 +1,6 @@
 package spaces
 
 import (
-	"archive/tar"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -184,62 +182,7 @@ func (c *hubClient) downloadFile(ctx context.Context, path, dst string) error {
 	return f.Close()
 }
 
-// tarDir streams dir as a tar archive, plus extra files given by name and content.
-func tarDir(w io.Writer, dir string, extra map[string][]byte) error {
-	tw := tar.NewWriter(w)
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || path == dir {
-			return err
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		if _, ok := extra[filepath.ToSlash(rel)]; ok {
-			return nil
-		}
-		hdr, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		hdr.Name = filepath.ToSlash(rel)
-		if info.IsDir() {
-			hdr.Name += "/"
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		if info.Mode().IsRegular() {
-			f, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			_, err = io.Copy(tw, f)
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	names := make([]string, 0, len(extra))
-	for name := range extra {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(extra[name]))}); err != nil {
-			return err
-		}
-		if _, err := tw.Write(extra[name]); err != nil {
-			return err
-		}
-	}
-	return tw.Close()
-}
-
-// Mount is a repository mounted read-only into a Space container.
+// Mount is a repository mounted read-only for a Space.
 type Mount struct {
 	Type     string `json:"type"` // models or datasets
 	ID       string `json:"id"`

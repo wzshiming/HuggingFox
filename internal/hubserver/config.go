@@ -42,20 +42,12 @@ type Config struct {
 
 	DownloadsConcurrency int // the hub-managed download queue's simultaneous downloads
 
-	// Spaces runs Spaces as Docker containers when SpacesDocker names the Engine API socket,
-	// or as processes on this computer when SpacesRunner is "host".
-	SpacesRunner           string // "docker" (default) or "host"
-	SpacesSandbox          bool   // host runner on macOS: run each Space under sandbox-exec
-	SpacesDocker           string
+	// Spaces run as processes on this computer, each in its own uv-made Python environment, and are
+	// served by subdomain on SpacesAddr; an empty SpacesAddr turns them off.
 	SpacesAddr             string // listener of the app proxy that serves running Spaces by subdomain
 	SpacesURLTemplate      string // public app URL; {subdomain} is replaced
-	SpacesNetwork          string // Docker network shared by the hub and Space containers
-	SpacesBuildNetwork     string // Docker network for Space build steps; Docker's default when empty
-	SpacesHubURL           string // hub URL as seen from Space containers; HostURL when empty
-	SpacesHFMount          string // hf-mount-fuse binary; empty or missing disables mounting linked repositories
-	SpacesGPUs             string // NVIDIA GPUs for Space containers: "all" or device IDs; empty for none
-	SpacesAMDGPUs          string // AMD GPUs through ROCm: "all" or /dev/dri render nodes; empty for none
-	SpacesCUDAShim         bool   // map CUDA calls to the CPU in Space containers without a usable GPU
+	SpacesSandbox          bool   // on macOS, run each Space under sandbox-exec
+	SpacesCUDAShim         bool   // map CUDA calls to MPS or the CPU when there is no usable CUDA GPU
 	SpacesPipIndexURL      string
 	SpacesPipExtraIndexURL string
 }
@@ -80,10 +72,21 @@ func DefaultConfig() Config {
 		DownloadsConcurrency:            2,
 		SpacesAddr:                      ":7860",
 		SpacesURLTemplate:               "http://{subdomain}.localhost:7860",
-		SpacesHFMount:                   "/usr/local/bin/hf-mount-fuse",
 		SpacesCUDAShim:                  true,
 		SpacesSandbox:                   true,
 	}
+}
+
+// localURL is the hub's own HTTP address on this computer, which Space apps use as HF_ENDPOINT.
+func (c Config) localURL() (string, error) {
+	host, port, err := net.SplitHostPort(c.Addr)
+	if err != nil {
+		return "", fmt.Errorf("invalid listen address %q: %w", c.Addr, err)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func (c Config) hostURL() (string, error) {

@@ -26,8 +26,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"-proxy-download-concurrency-per-file", "3", "-proxy-upload-concurrency-per-file", "5", "-proxy-max-concurrent-ingests", "6",
 		"-proxy-prefetch-concurrency", "2", "-proxy-pull-policy", "on-demand", "-proxy-download-cache-size", "1024", "-proxy-upload-cache-size", "512",
 		"-reconstruction-min-terms", "0", "-reconstruction-min-term-bytes", "4096", "-downloads-concurrency", "5",
-		"-spaces-runner", "host", "-spaces-sandbox=false", "-spaces-docker", "/run/docker.sock", "-spaces-addr", ":9860", "-spaces-url-template", "https://{subdomain}.apps.example",
-		"-spaces-network", "hfx", "-spaces-gpus", "0,1", "-spaces-amd-gpus", "renderD128", "-spaces-cuda-shim=false", "-spaces-build-network", "host", "-spaces-hub-url", "http://hub:8080", "-spaces-hf-mount", "",
+		"-spaces-sandbox=false", "-spaces-addr", ":9860", "-spaces-url-template", "https://{subdomain}.apps.example", "-spaces-cuda-shim=false",
 		"-spaces-pip-index-url", "https://pypi.example/simple", "-spaces-pip-extra-index-url", "https://download.pytorch.org/whl/cpu",
 	}, noEnv)
 	if err != nil {
@@ -40,8 +39,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		ProxyDownloadConcurrencyPerFile: 3, ProxyUploadConcurrencyPerFile: 5, ProxyMaxConcurrentIngests: 6, ProxyPrefetchConcurrency: 2,
 		ProxyPullPolicy: "on-demand", ProxyDownloadCacheSize: 1024, ProxyUploadCacheSize: 512,
 		ReconstructionMinTerms: 0, ReconstructionMinTermBytes: 4096, DownloadsConcurrency: 5,
-		SpacesRunner: "host", SpacesSandbox: false, SpacesDocker: "/run/docker.sock", SpacesAddr: ":9860", SpacesURLTemplate: "https://{subdomain}.apps.example",
-		SpacesNetwork: "hfx", SpacesGPUs: "0,1", SpacesAMDGPUs: "renderD128", SpacesCUDAShim: false, SpacesBuildNetwork: "host", SpacesHubURL: "http://hub:8080", SpacesHFMount: "",
+		SpacesSandbox: false, SpacesAddr: ":9860", SpacesURLTemplate: "https://{subdomain}.apps.example", SpacesCUDAShim: false,
 		SpacesPipIndexURL: "https://pypi.example/simple", SpacesPipExtraIndexURL: "https://download.pytorch.org/whl/cpu",
 	}
 	if cfg != want {
@@ -55,9 +53,9 @@ func TestParseFlagsReadsEnvironmentBelowCommandLine(t *testing.T) {
 	env := map[string]string{
 		"HUGGINGFOX_DATA":                       "/env-data",
 		"HUGGINGFOX_PULL_MIRROR":                "https://huggingface.co",
-		"HUGGINGFOX_SPACES_DOCKER":              "/var/run/docker.sock",
+		"HUGGINGFOX_SPACES_ADDR":                "",
 		"HUGGINGFOX_PROXY_CACHE_TTL":            "2m",
-		"HUGGINGFOX_SPACES_HUB_URL":             "http://huggingfox:8080",
+		"HUGGINGFOX_SPACES_URL_TEMPLATE":        "http://{subdomain}.apps.example",
 		"HUGGINGFOX_SPACES_PIP_EXTRA_INDEX_URL": "",
 	}
 	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
@@ -65,8 +63,8 @@ func TestParseFlagsReadsEnvironmentBelowCommandLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DataDir != "/cli-data" || cfg.PullMirrorURL != "https://huggingface.co" || cfg.SpacesDocker != "/var/run/docker.sock" ||
-		cfg.ProxyCacheTTL != 2*time.Minute || cfg.SpacesHubURL != "http://huggingfox:8080" || cfg.SpacesPipExtraIndexURL != "" {
+	if cfg.DataDir != "/cli-data" || cfg.PullMirrorURL != "https://huggingface.co" || cfg.SpacesAddr != "" ||
+		cfg.ProxyCacheTTL != 2*time.Minute || cfg.SpacesURLTemplate != "http://{subdomain}.apps.example" || cfg.SpacesPipExtraIndexURL != "" {
 		t.Errorf("config %+v", cfg)
 	}
 	env["HUGGINGFOX_PROXY_CACHE_TTL"] = "soon"
