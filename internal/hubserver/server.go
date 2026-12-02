@@ -93,6 +93,9 @@ func New(ctx context.Context, cfg Config, webFS fs.FS) (*Server, error) {
 	h.mirror = m
 
 	auth := newAuthenticators(cfg)
+	if cfg.Token == "" && cfg.Password == "" && cfg.SignKey == "" {
+		slog.WarnContext(ctx, "No token, password or sign key is configured: nobody can sign in or write; set -token (HUGGINGFOX_TOKEN)")
+	}
 	s := &Server{cfg: cfg, mirror: m, shutdownGrace: 5 * time.Second}
 	if cfg.SpacesDocker != "" {
 		// The runner reads Spaces through the finished chain, so mirrors pull and LFS resolves as for any client.
