@@ -159,6 +159,8 @@ type containerSpec struct {
 	Network    string
 	// Mounts needs FUSE inside the container.
 	Fuse bool
+	// GPUs requests NVIDIA GPUs: "all" or comma-separated device IDs; empty for none.
+	GPUs string
 }
 
 // Create creates a container and returns its ID.
@@ -169,6 +171,15 @@ func (d *Docker) Create(ctx context.Context, s containerSpec) (string, error) {
 		host["CapAdd"] = []string{"SYS_ADMIN"}
 		host["Devices"] = []map[string]string{{"PathOnHost": "/dev/fuse", "PathInContainer": "/dev/fuse", "CgroupPermissions": "rwm"}}
 		host["SecurityOpt"] = []string{"apparmor=unconfined"}
+	}
+	if s.GPUs != "" {
+		req := map[string]any{"Driver": "nvidia", "Capabilities": [][]string{{"gpu"}}}
+		if s.GPUs == "all" {
+			req["Count"] = -1
+		} else {
+			req["DeviceIDs"] = strings.Split(s.GPUs, ",")
+		}
+		host["DeviceRequests"] = []map[string]any{req}
 	}
 	body := map[string]any{
 		"Image":      s.Image,
@@ -214,9 +225,10 @@ func (d *Docker) Remove(ctx context.Context, id string) error {
 }
 
 type containerState struct {
-	Running  bool
-	ExitCode int
-	Error    string
+	Running   bool
+	ExitCode  int
+	Error     string
+	OOMKilled bool
 }
 
 type containerInfo struct {

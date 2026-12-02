@@ -50,6 +50,7 @@ type Config struct {
 	WorkDir      string            // scratch space for build contexts
 	BuildArgs    map[string]string // passed to every build, e.g. PIP_EXTRA_INDEX_URL
 	StartupWait  time.Duration     // how long an app may take to listen; 0 means 30 minutes
+	GPUs         string            // NVIDIA GPUs for Space containers: "all" or device IDs; empty for none
 }
 
 // Runtime is the Hub's SpaceRuntime.
@@ -352,6 +353,7 @@ func (m *Manager) run(ctx context.Context, id string, gen int) {
 		},
 		Labels:  map[string]string{labelSpace: id, labelPort: strconv.Itoa(port), labelSHA: sha},
 		Network: m.cfg.Network,
+		GPUs:    m.cfg.GPUs,
 	}
 	if len(mounts) > 0 {
 		img, err := m.docker.ImageConfig(ctx, tag)
@@ -454,7 +456,14 @@ func (m *Manager) exitError(cid string, st containerInfo, err error) error {
 		return err
 	}
 	tail, _ := m.docker.Logs(context.Background(), cid, 20)
-	return fmt.Errorf("the app exited with code %d\n%s", st.State.ExitCode, strings.TrimSpace(tail))
+	reason := fmt.Sprintf("the app exited with code %d", st.State.ExitCode)
+	switch {
+	case st.State.OOMKilled:
+		reason = "the app ran out of memory and was killed (exit 137): give Docker more memory, or run a smaller model"
+	case st.State.ExitCode == 137:
+		reason = "the app was killed (exit 137), most often because it ran out of memory: give Docker more memory, or run a smaller model"
+	}
+	return fmt.Errorf("%s\n%s", reason, strings.TrimSpace(tail))
 }
 
 func (m *Manager) toolsArchive(w io.Writer) error {

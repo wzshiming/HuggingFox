@@ -79,6 +79,7 @@ func parseFlags(args []string, lookupEnv func(string) (string, bool)) (hubserver
 	fs.StringVar(&cfg.SpacesBuildNetwork, "spaces-build-network", cfg.SpacesBuildNetwork, "Docker network for Space build steps (e.g. host when builds must reach a proxy on the host); Docker's default when empty")
 	fs.StringVar(&cfg.SpacesHubURL, "spaces-hub-url", cfg.SpacesHubURL, "Hub URL as seen from Space containers, their HF_ENDPOINT; -host-url when empty")
 	fs.StringVar(&cfg.SpacesHFMount, "spaces-hf-mount", cfg.SpacesHFMount, "hf-mount-fuse binary used to mount a Space's models and datasets into its container; empty disables mounting")
+	fs.StringVar(&cfg.SpacesGPUs, "spaces-gpus", cfg.SpacesGPUs, "NVIDIA GPUs for Space containers: all, or comma-separated device IDs; needs the NVIDIA Container Toolkit on the Docker host")
 	fs.StringVar(&cfg.SpacesPipIndexURL, "spaces-pip-index-url", cfg.SpacesPipIndexURL, "PIP_INDEX_URL for Space builds")
 	fs.StringVar(&cfg.SpacesPipExtraIndexURL, "spaces-pip-extra-index-url", cfg.SpacesPipExtraIndexURL, "PIP_EXTRA_INDEX_URL for Space builds, e.g. https://download.pytorch.org/whl/cpu for CPU-only torch")
 	var envErr error

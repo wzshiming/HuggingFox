@@ -62,12 +62,15 @@ type source struct {
 	gates  map[string]chan struct{}
 	ranges []string
 	hits   atomic.Int32
+	active atomic.Int32 // handlers still serving
 }
 
 func newSource(t *testing.T) *source {
 	s := &source{files: map[string][]byte{}, gates: map[string]chan struct{}{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.hits.Add(1)
+		s.active.Add(1)
+		defer s.active.Add(-1)
 		if r.Header.Get("Authorization") != "Bearer pt" {
 			http.Error(w, "no token", http.StatusUnauthorized)
 			return
@@ -203,9 +206,7 @@ func TestQueueRunsInOrderWithinConcurrencyAndStores(t *testing.T) {
 	src.release("org/m/resolve/c1/a.bin", 4)
 	waitFor(t, "a stored", func() bool { return job(m, added[0].ID).State == Done })
 	waitFor(t, "c stored", func() bool { return job(m, added[2].ID).State == Done })
-	if job(m, added[1].ID).State != Running {
-		t.Errorf("b should run after c: %+v", job(m, added[1].ID))
-	}
+	waitFor(t, "b running after c", func() bool { return job(m, added[1].ID).State == Running })
 	src.release("org/m/resolve/c1/b.bin", 4)
 	waitFor(t, "b stored", func() bool { return job(m, added[1].ID).State == Done })
 	if store.FileHash(t.Context(), c.OID) == "" || job(m, added[2].ID).Downloaded != 2048 {
@@ -238,6 +239,7 @@ func TestPauseKeepsPartialAndResumeContinuesWithRange(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, it.OID+".part")); err != nil || fi.Size() != 2048 {
 		t.Fatalf("partial file %v %v", fi, err)
 	}
+	waitFor(t, "paused request gone", func() bool { return src.active.Load() == 0 })
 	if err := m.Resume(id); err != nil {
 		t.Fatal(err)
 	}
@@ -273,6 +275,8 @@ func TestQueueSurvivesRestartAndResumesFromPartial(t *testing.T) {
 	src.release("org/m/resolve/c1/w.bin", 1)
 	waitFor(t, "1 KiB", func() bool { return job(m, added[0].ID).Downloaded == 1024 })
 	m.Close()
+	// The cancelled request's handler must let go of the gate before chunks are released for the next one.
+	waitFor(t, "old request gone", func() bool { return src.active.Load() == 0 })
 
 	var saved struct {
 		Concurrency int
@@ -385,6 +389,7 @@ func TestPauseAllAndResumeAll(t *testing.T) {
 			t.Errorf("%s %s after pause-all", j.Path, j.State)
 		}
 	}
+	waitFor(t, "paused request gone", func() bool { return src.active.Load() == 0 })
 	m.ResumeAll()
 	src.release("org/m/resolve/c1/a.bin", 2)
 	src.release("org/m/resolve/c1/b.bin", 2)

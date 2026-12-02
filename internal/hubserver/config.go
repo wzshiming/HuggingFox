@@ -50,6 +50,7 @@ type Config struct {
 	SpacesBuildNetwork     string // Docker network for Space build steps; Docker's default when empty
 	SpacesHubURL           string // hub URL as seen from Space containers; HostURL when empty
 	SpacesHFMount          string // hf-mount-fuse binary; empty or missing disables mounting linked repositories
+	SpacesGPUs             string // NVIDIA GPUs for Space containers: "all" or device IDs; empty for none
 	SpacesPipIndexURL      string
 	SpacesPipExtraIndexURL string
 }

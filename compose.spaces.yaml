@@ -15,6 +15,9 @@ services:
       # CPU-only torch wheels: without a GPU the default CUDA wheels only cost gigabytes. Set it
       # empty to build with PyPI alone.
       HUGGINGFOX_SPACES_PIP_EXTRA_INDEX_URL: ${SPACES_PIP_EXTRA_INDEX_URL-https://download.pytorch.org/whl/cpu}
+      # NVIDIA GPUs for Spaces that call .cuda(): all, or device IDs such as 0,1. Needs the NVIDIA
+      # Container Toolkit on the Docker host, and CUDA torch: run with SPACES_PIP_EXTRA_INDEX_URL= too.
+      HUGGINGFOX_SPACES_GPUS: ${SPACES_GPUS:-}
       HUGGINGFOX_SPACES_BUILD_NETWORK: ${SPACES_BUILD_NETWORK:-}
     ports:
       - '${SPACES_PORT:-7860}:7860'

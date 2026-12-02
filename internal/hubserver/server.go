@@ -430,6 +430,7 @@ func newSpaces(ctx context.Context, cfg Config, hubHandler http.Handler) (*space
 		Docker:       cfg.SpacesDocker,
 		Network:      cfg.SpacesNetwork,
 		BuildNetwork: cfg.SpacesBuildNetwork,
+		GPUs:         cfg.SpacesGPUs,
 		HubURL:       strings.TrimSuffix(hubURL, "/"),
 		URLTemplate:  cfg.SpacesURLTemplate,
 		WorkDir:      filepath.Join(cfg.DataDir, "spaces"),

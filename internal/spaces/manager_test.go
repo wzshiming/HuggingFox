@@ -83,6 +83,7 @@ type fakeDocker struct {
 	running  map[string]bool
 	labels   map[string]map[string]string
 	exitCode int
+	oom      bool
 }
 
 func newFakeDocker(t *testing.T, appIP string) (*fakeDocker, string) {
@@ -165,7 +166,7 @@ func (d *fakeDocker) routes() http.Handler {
 		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"Id":              id,
-			"State":           map[string]any{"Running": d.running[id], "ExitCode": d.exitCode},
+			"State":           map[string]any{"Running": d.running[id], "ExitCode": d.exitCode, "OOMKilled": d.oom},
 			"Config":          map[string]any{"Labels": labels},
 			"NetworkSettings": map[string]any{"Networks": map[string]any{"spaces": map[string]string{"IPAddress": d.appIP}}},
 		})
@@ -260,6 +261,7 @@ func TestSpaceLifecycle(t *testing.T) {
 		Entrypoint:  filepath.Join(tools, "huggingfox"),
 		WorkDir:     t.TempDir(),
 		BuildArgs:   map[string]string{"PIP_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu"},
+		GPUs:        "all",
 	}, hub)
 	m.watchEvery = 50 * time.Millisecond
 	api := m.Handler(hub)
@@ -307,6 +309,9 @@ func TestSpaceLifecycle(t *testing.T) {
 		t.Errorf("entrypoint wrapping: %s", got)
 	}
 	host := created["HostConfig"].(map[string]any)
+	if fmt.Sprint(host["DeviceRequests"]) != "[map[Capabilities:[[gpu]] Count:-1 Driver:nvidia]]" {
+		t.Errorf("GPU request %v", host["DeviceRequests"])
+	}
 	if host["NetworkMode"] != "spaces" || host["Init"] != true || fmt.Sprint(host["CapAdd"]) != "[SYS_ADMIN]" || !strings.Contains(fmt.Sprint(host["Devices"]), "/dev/fuse") {
 		t.Errorf("host config %v", host)
 	}
@@ -366,6 +371,17 @@ func TestSpaceLifecycle(t *testing.T) {
 	rec = httptest.NewRecorder()
 	api.ServeHTTP(rec, authed(httptest.NewRequest(http.MethodPost, "/api/spaces/alice/demo/restart", nil)))
 	waitStage(t, m, "alice/demo", StageRunning)
+	// A container the kernel killed for memory says so.
+	docker.mu.Lock()
+	docker.oom = true
+	docker.mu.Unlock()
+	docker.stop("c00000000002", 137)
+	if rt := waitStage(t, m, "alice/demo", StageRuntimeError); !strings.Contains(rt.ErrorMessage, "ran out of memory") {
+		t.Errorf("OOM error %q", rt.ErrorMessage)
+	}
+	docker.mu.Lock()
+	docker.oom = false
+	docker.mu.Unlock()
 	rec = httptest.NewRecorder()
 	api.ServeHTTP(rec, authed(httptest.NewRequest(http.MethodPost, "/api/spaces/alice/demo/pause", nil)))
 	if !strings.Contains(rec.Body.String(), `"stage":"PAUSED"`) {
