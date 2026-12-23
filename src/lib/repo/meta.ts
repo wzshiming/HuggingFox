@@ -94,8 +94,13 @@ const spaceHost = /^https:\/\/(?:[a-z0-9-]+\.)+hf\.space$/;
 const localSpaceHost = /^https?:\/\/[a-z0-9-]+\.localhost(?::[0-9]{1,5})?$/;
 
 export function spaceAppUrl(info: Partial<RepoInfo>): string | null {
-	if (info.runtime?.stage !== 'RUNNING' || !info.host) return null;
-	return spaceHost.test(info.host) || localSpaceHost.test(info.host) ? info.host : null;
+	if (!info.host) return null;
+	const local = localSpaceHost.test(info.host);
+	// Opening the app of a sleeping Space wakes it; only this hub's own are woken from here.
+	if (info.runtime?.stage === 'SLEEPING') return local && isLocalSpace(info) ? info.host : null;
+	return info.runtime?.stage === 'RUNNING' && (local || spaceHost.test(info.host))
+		? info.host
+		: null;
 }
 
 // Whether the hub runs this Space itself, so a signed-in operator can start and stop it.

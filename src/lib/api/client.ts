@@ -329,10 +329,16 @@ export function createClient({
 			return getJson<SpaceRuntime>(`${repoApiPath('space', id)}/runtime`, options);
 		},
 
-		restartSpace(id: string, options: RequestOptions = {}) {
-			return request(`${repoApiPath('space', id)}/restart`, options, 'application/json', {
-				method: 'POST'
-			}).then((res) => res.json() as Promise<SpaceRuntime>);
+		/** force starts a Space whose models are larger than the memory. */
+		restartSpace(id: string, options: RequestOptions = {}, { force = false } = {}) {
+			return request(
+				`${repoApiPath('space', id)}/restart${force ? '?force=true' : ''}`,
+				options,
+				'application/json',
+				{
+					method: 'POST'
+				}
+			).then((res) => res.json() as Promise<SpaceRuntime>);
 		},
 
 		pauseSpace(id: string, options: RequestOptions = {}) {

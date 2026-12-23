@@ -792,6 +792,67 @@ test.describe('repository pages', () => {
 		await expect(frame).toHaveCount(0);
 		expect(posts.at(-1)).toBe('/api/spaces/lynote/ai-notes/pause Bearer hf_good');
 	});
+
+	test('explains a Space too large for this computer and starts it anyway on request', async ({
+		page
+	}) => {
+		await mockHub(page);
+		const json = (body: unknown) => ({
+			contentType: 'application/json',
+			body: JSON.stringify(body)
+		});
+		const runtime = (stage: string, blocked: boolean) => ({
+			stage,
+			hardware: { current: null, requested: 'local' },
+			host: 'http://lynote-ai-notes.localhost:7860',
+			memory: {
+				model: 'org/huge',
+				modelBytes: 24 * 2 ** 30,
+				totalBytes: 24 * 2 ** 30,
+				memoryBytes: 16 * 2 ** 30,
+				blocked
+			},
+			warnings: ['The Space uses ffmpeg, which this computer lacks.']
+		});
+		const posts: string[] = [];
+		await page.addInitScript(() => localStorage.setItem('hfx.token', 'hf_good'));
+		await page.route('**/api/whoami-v2', (route) =>
+			route.fulfill(
+				json({ type: 'user', name: 'lynote', auth: { accessToken: { role: 'write' } } })
+			)
+		);
+		await page.route('**/api/spaces/lynote/ai-notes', (route) =>
+			route.fulfill(
+				json({ ...space(undefined, 'CONFIG_ERROR'), runtime: runtime('CONFIG_ERROR', true) })
+			)
+		);
+		await page.route('**/api/spaces/lynote/ai-notes/logs/*', (route) =>
+			route.fulfill({ contentType: 'text/plain', body: 'log\n' })
+		);
+		// Woken by the visit: the app's proxy answers while it starts.
+		await page.route('http://lynote-ai-notes.localhost:7860/**', (route) =>
+			route.fulfill({ contentType: 'text/html', body: '<p>starting</p>' })
+		);
+		await page.route('**/api/spaces/lynote/ai-notes/runtime', (route) =>
+			route.fulfill(json(runtime('SLEEPING', false)))
+		);
+		await page.route('**/api/spaces/lynote/ai-notes/restart*', (route) => {
+			posts.push(new URL(route.request().url()).search);
+			return route.fulfill(json(runtime('BUILDING', false)));
+		});
+
+		await page.goto('/spaces/lynote/ai-notes');
+		const notes = page.getByTestId('space-notes');
+		await expect(notes).toContainText("24.0 GB of weights, more than this computer's 16.0 GB");
+		await expect(notes).toContainText('ffmpeg');
+		await notes.getByRole('button', { name: 'Start anyway' }).click();
+		await expect(page.getByTestId('space-stage')).toHaveText('SLEEPING');
+		expect(posts).toEqual(['?force=true']);
+		await expect(page.locator('iframe')).toHaveAttribute(
+			'src',
+			'http://lynote-ai-notes.localhost:7860'
+		);
+	});
 });
 
 test.describe('responsive layout', () => {

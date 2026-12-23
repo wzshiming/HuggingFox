@@ -154,6 +154,13 @@ describe('spaceAppUrl', () => {
 		expect(
 			spaceAppUrl({ id: 'u/s', host: 'https://u-s.hf.space', runtime: { stage: 'SLEEPING' } })
 		).toBe(null);
+		expect(
+			spaceAppUrl({
+				id: 'u/s',
+				host: 'http://u-s.localhost:7860',
+				runtime: { stage: 'SLEEPING', hardware: { requested: 'local' } }
+			})
+		).toBe('http://u-s.localhost:7860');
 		expect(spaceAppUrl({ id: 'u/s', host: 'https://u-s.hf.space' })).toBe(null);
 		expect(spaceAppUrl({ id: 'u/s', runtime: running })).toBe(null);
 	});

@@ -63,6 +63,16 @@ export interface SpaceRuntime {
 	host?: string;
 	subdomain?: string;
 	mounts?: { type: 'models' | 'datasets'; id: string; revision: string }[];
+	/** The weights of the Space's models against this computer's memory; blocked when it was not started for that. */
+	memory?: {
+		model: string;
+		modelBytes: number;
+		totalBytes: number;
+		memoryBytes: number;
+		blocked: boolean;
+	};
+	/** What the runner found missing on this computer. */
+	warnings?: string[];
 }
 
 export interface Sibling {
