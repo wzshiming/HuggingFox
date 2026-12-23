@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,8 +111,12 @@ func (r *hostRunner) start(ctx context.Context, j *job) (instance, error) {
 			return instance{}, atStage(StageBuildError, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(j.dir, "packages.txt")); err == nil {
-		fmt.Fprintln(j.log, "Skipping packages.txt: Debian packages are not installed on the host; install what the Space needs yourself")
+	if data, err := os.ReadFile(filepath.Join(j.dir, "packages.txt")); err == nil {
+		fmt.Fprintln(j.log, "Skipping packages.txt: Debian packages are not installed on the host")
+		if w := missingPrograms(string(data), runtime.GOOS, exec.LookPath); w != "" {
+			fmt.Fprintln(j.log, w)
+			j.warnings = append(j.warnings, w)
+		}
 	}
 
 	envHash, err := r.prepare(ctx, j, base)
@@ -128,6 +133,9 @@ func (r *hostRunner) start(ctx context.Context, j *job) (instance, error) {
 
 	st := hostState{ID: j.id, SHA: j.sha, Env: envHash}
 	for _, m := range j.mounts {
+		if ctx.Err() != nil {
+			break
+		}
 		hm, err := r.mount(ctx, base, m, j.log)
 		if err != nil {
 			fmt.Fprintf(j.log, "Not mounting %s %s, the app downloads it instead: %v\n", m.Type, m.ID, err)
@@ -136,6 +144,13 @@ func (r *hostRunner) start(ctx context.Context, j *job) (instance, error) {
 		st.Mounts = append(st.Mounts, hm)
 	}
 
+	// Whatever fails from here on must not leave mounts behind.
+	started := false
+	defer func() {
+		if !started {
+			r.unmountAll(st.Mounts)
+		}
+	}()
 	port, err := freePort()
 	if err != nil {
 		return instance{}, atStage(StageRuntimeError, err)
@@ -156,12 +171,14 @@ func (r *hostRunner) start(ctx context.Context, j *job) (instance, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = app, env, logFile, logFile
 	detach(cmd)
-	err = cmd.Start()
+	if err = ctx.Err(); err == nil { // paused or restarted meanwhile
+		err = cmd.Start()
+	}
 	logFile.Close()
 	if err != nil {
-		r.unmountAll(st.Mounts)
 		return instance{}, atStage(StageRuntimeError, err)
 	}
+	started = true
 	st.PID = cmd.Process.Pid
 	p := &hostProc{pid: st.PID, done: make(chan struct{})}
 	go func() {
@@ -190,16 +207,16 @@ func (r *hostRunner) start(ctx context.Context, j *job) (instance, error) {
 
 // prepare makes or reuses the Space's venv; it is remade only when what it was made from changes.
 func (r *hostRunner) prepare(ctx context.Context, j *job, base string) (string, error) {
-	read := func(name string) []byte {
-		data, _ := os.ReadFile(filepath.Join(j.dir, name))
-		return data
-	}
-	pins := sdkPackages(j.card)
+	m := r.machine()
+	pre := readRequirements(j.dir, "pre-requirements.txt", m)
+	reqs := readRequirements(j.dir, "requirements.txt", m)
+	sdk, pin := sdkPackages(j.card, j.dir, j.files, reqs.names)
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%q\x00", j.card.PythonVersion, j.card.SDK, pins)
-	h.Write(read("pre-requirements.txt"))
+	fmt.Fprintf(h, "%d\x00%+v\x00%s\x00%s\x00%q\x00%s\x00", installPolicy, m, j.card.PythonVersion, j.card.SDK, sdk, j.committed.UTC().Format(time.DateOnly))
+	fmt.Fprintf(h, "%s\x00%s\x00", r.cfg.BuildArgs["PIP_INDEX_URL"], r.cfg.BuildArgs["PIP_EXTRA_INDEX_URL"])
+	h.Write(pre.text())
 	h.Write([]byte{0})
-	h.Write(read("requirements.txt"))
+	h.Write(reqs.text())
 	envHash := hex.EncodeToString(h.Sum(nil))
 
 	venv := filepath.Join(base, "venv")
@@ -217,13 +234,12 @@ func (r *hostRunner) prepare(ctx context.Context, j *job, base string) (string, 
 		return "", atStage(StageBuildError, err)
 	}
 	_ = os.Remove(filepath.Join(base, "env.json"))
-	if err := os.RemoveAll(venv); err != nil {
-		return "", atStage(StageBuildError, err)
-	}
 	run := func(args ...string) error {
 		fmt.Fprintf(j.log, "$ uv %s\n", strings.Join(args, " "))
 		cmd := exec.CommandContext(ctx, uv, args...)
-		cmd.Dir, cmd.Stdout, cmd.Stderr = j.dir, j.log, j.log
+		output := newLogBuffer(2 << 10)
+		out := io.MultiWriter(j.log, output)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = j.dir, out, out
 		cmd.Env = append(os.Environ(),
 			"UV_CACHE_DIR="+filepath.Join(r.toolsDir(), "uv-cache"),
 			"UV_PYTHON_INSTALL_DIR="+filepath.Join(r.toolsDir(), "python"),
@@ -235,26 +251,85 @@ func (r *hostRunner) prepare(ctx context.Context, j *job, base string) (string, 
 		if v := r.cfg.BuildArgs["PIP_EXTRA_INDEX_URL"]; v != "" {
 			cmd.Env = append(cmd.Env, "UV_INDEX="+v)
 		}
-		return cmd.Run()
-	}
-	py := venvPython(venv)
-	steps := [][]string{{"venv", "--python", j.card.PythonVersion, "--seed", venv}}
-	for _, name := range []string{"pre-requirements.txt", "requirements.txt"} {
-		if len(read(name)) > 0 {
-			steps = append(steps, []string{"pip", "install", "--python", py, "-r", name})
-		}
-	}
-	if len(pins) > 0 {
-		// As on Spaces, the SDK pin wins over requirements.txt.
-		steps = append(steps, append([]string{"pip", "install", "--python", py}, pins...))
-	}
-	for _, args := range steps {
-		if err := run(args...); err != nil {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+		if err := cmd.Run(); err != nil {
+			reason := output.String()
+			if i := strings.LastIndex(reason, "\nerror: "); i >= 0 {
+				reason = reason[i+1:]
 			}
-			return "", atStage(StageBuildError, fmt.Errorf("uv %s: %w", args[0], err))
+			return fmt.Errorf("%w\n%s", err, strings.TrimSpace(reason))
 		}
+		return nil
+	}
+	for _, note := range slices.Concat(pre.notes, reqs.notes) {
+		fmt.Fprintln(j.log, note)
+	}
+	// Next to the Space's own files, which requirements may name by relative path.
+	file := func(name string, lines []string) string {
+		path := filepath.Join(j.dir, ".huggingfox-"+name)
+		if err := writeLines(path, lines); err != nil {
+			fmt.Fprintf(j.log, "Could not write %s: %v\n", path, err)
+		}
+		return path
+	}
+	args := []string{"pip", "install", "--python", venvPython(venv), "--build-constraints", file("build-constraints.txt", []string{"setuptools<81"})}
+	if m.gpu != "nvidia" {
+		args = append(args, "--excludes", file("excludes.txt", cudaOnly))
+	}
+	if pre.otherIndex || reqs.otherIndex {
+		// uv otherwise takes a package only from the first index that has it, which pip does not.
+		args = append(args, "--index-strategy", "unsafe-best-match")
+	}
+	args = append(args, r.torchBackend(m)...)
+
+	pick := attempts(j.card, reqs.names, j.committed, released(ctx, r.cfg.BuildArgs["PIP_INDEX_URL"], j.card.SDK, j.card.SDKVersion))
+	if len(sdk) == 0 { // static: nothing to install
+		pick = pick[len(pick)-1:]
+	}
+	for i, a := range pick {
+		if len(sdk) > 0 {
+			fmt.Fprintf(j.log, "Installing %s\n", a.why)
+		}
+		install := slices.Concat(args, a.args)
+		if pin != "" && !a.split { // as on Spaces, the SDK pin wins over requirements.txt
+			install = append(install, "--overrides", file("overrides.txt", []string{pin}))
+		}
+		if len(a.caps) > 0 {
+			install = append(install, "--constraints", file("constraints.txt", a.caps))
+		}
+		steps := [][]string{{"venv", "--python", j.card.PythonVersion, "--seed", "--clear", venv}}
+		if len(pre.lines) > 0 {
+			steps = append(steps, slices.Concat(install, []string{"-r", file("pre-requirements.txt", pre.lines)}))
+		}
+		var listed []string
+		if len(reqs.lines) > 0 {
+			listed = []string{"-r", file("requirements.txt", reqs.lines)}
+		}
+		if a.split && len(listed) > 0 {
+			steps = append(steps, slices.Concat(install, listed))
+			listed = nil
+		}
+		if len(listed)+len(sdk) > 0 {
+			steps = append(steps, slices.Concat(install, listed, sdk))
+		}
+		var err error
+		for _, step := range steps {
+			if err = run(step...); err != nil {
+				err = fmt.Errorf("uv %s: %w", step[0], err)
+				break
+			}
+		}
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if i == len(pick)-1 {
+			return "", atStage(StageBuildError, err)
+		}
+	}
+	for _, name := range []string{"build-constraints", "overrides", "excludes", "constraints", "pre-requirements", "requirements"} {
+		_ = os.Remove(filepath.Join(j.dir, ".huggingfox-"+name+".txt"))
 	}
 	if err := writeJSON(filepath.Join(base, "env.json"), hostState{Env: envHash}); err != nil {
 		return "", atStage(StageBuildError, err)
@@ -262,21 +337,28 @@ func (r *hostRunner) prepare(ctx context.Context, j *job, base string) (string, 
 	return envHash, nil
 }
 
-// sdkPackages is what a Space's SDK adds on top of its requirements, as huggingface.co does.
-func sdkPackages(c Card) []string {
-	pin := func(pkg string) string {
-		if c.SDKVersion == "" {
-			return pkg
-		}
-		return pkg + "==" + c.SDKVersion
+// machine describes this computer to the choice of packages.
+func (r *hostRunner) machine() machine {
+	m := machine{os: runtime.GOOS, arch: runtime.GOARCH}
+	switch r.hardware() {
+	case "local-nvidia":
+		m.gpu = "nvidia"
+	case "local-amd":
+		m.gpu = "amd"
 	}
-	switch c.SDK {
-	case "gradio":
-		return []string{pin("gradio[oauth,mcp]"), "spaces", "huggingface_hub", "requests"}
-	case "streamlit":
-		return []string{pin("streamlit"), "huggingface_hub", "requests"}
+	return m
+}
+
+// torchBackend asks for the PyTorch builds this computer can use: on Linux, PyPI's are the CUDA ones,
+// gigabytes that do nothing without an NVIDIA GPU. An index the user configured is left in charge.
+func (r *hostRunner) torchBackend(m machine) []string {
+	if m.os != "linux" || m.gpu == "nvidia" || r.cfg.BuildArgs["PIP_INDEX_URL"] != "" || r.cfg.BuildArgs["PIP_EXTRA_INDEX_URL"] != "" || os.Getenv("UV_TORCH_BACKEND") != "" {
+		return nil
 	}
-	return nil
+	if m.gpu == "amd" {
+		return []string{"--torch-backend", "auto"}
+	}
+	return []string{"--torch-backend", "cpu"}
 }
 
 func venvPython(venv string) string { return filepath.Join(venv, "bin", "python") }
@@ -321,25 +403,66 @@ func (r *hostRunner) command(j *job, base string, port int) ([]string, []string)
 		"GRADIO_SERVER_NAME=127.0.0.1",
 		"GRADIO_SERVER_PORT=" + p,
 		"GRADIO_ANALYTICS_ENABLED=False",
+		// Run an example when it is first asked for, not all of them before the app starts.
+		"GRADIO_CACHE_MODE=lazy",
+		"GRADIO_EXAMPLES_CACHE=" + filepath.Join(home, "examples", j.sha),
+		"MPLBACKEND=Agg", // plots go to the page; windows need the main thread, and a display
 		"PYTORCH_ENABLE_MPS_FALLBACK=1",
+		"HFX_APP_PORT=" + strconv.Itoa(j.card.AppPort),
 	}
+	if j.lowMemory {
+		env = append(env, "HFX_LOW_MEMORY=1")
+	}
+	env = append(env, networkEnv()...)
 	for _, k := range []string{"LANG", "LC_ALL", "TMPDIR", "TZ", "USER", "LOGNAME", "SHELL", "TERM"} {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
 	}
+	if dir, err := r.shimDir(); err == nil {
+		env = append(env, "PYTHONPATH="+dir)
+	} else {
+		fmt.Fprintf(j.log, "Running without the shim: %v\n", err)
+	}
 	if r.cfg.CUDAShim {
-		if dir, err := r.shimDir(); err == nil {
-			env = append(env, "PYTHONPATH="+dir, "HFX_CUDA_TARGET=auto")
-		} else {
-			fmt.Fprintf(j.log, "Running without the CUDA shim: %v\n", err)
-		}
+		env = append(env, "HFX_CUDA_TARGET=auto")
+	} else {
+		env = append(env, "HFX_CUDA_SHIM=0")
 	}
 	env = append(env, r.cfg.ExtraEnv...)
 	return argv, env
 }
 
-// shimDir writes the CUDA shim where Space processes import it from.
+// networkEnv is how this computer reaches the internet, for apps that download from elsewhere. A proxy
+// with a password is left out: apps are other people's code.
+func networkEnv() []string {
+	var env []string
+	proxied := false
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		if v := os.Getenv(k); v != "" && !strings.Contains(v, "@") {
+			env, proxied = append(env, k+"="+v), true
+		}
+	}
+	if proxied { // the hub and the app itself are always reached directly
+		for _, k := range []string{"NO_PROXY", "no_proxy"} {
+			hosts := []string{"localhost", "127.0.0.1"}
+			for _, h := range strings.Split(os.Getenv(k), ",") {
+				if h = strings.TrimSpace(h); h != "" && !strings.Contains(h, ":") && !slices.Contains(hosts, h) {
+					hosts = append(hosts, h) // httpx before 0.28 stops at an IPv6 address
+				}
+			}
+			env = append(env, k+"="+strings.Join(hosts, ","))
+		}
+	}
+	for _, k := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+// shimDir writes the shim where Space processes import it from.
 func (r *hostRunner) shimDir() (string, error) {
 	dir := filepath.Join(r.toolsDir(), "python-shim")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -552,15 +675,17 @@ func (r *hostRunner) stop(ctx context.Context, id string) error {
 		}
 		return !pidAlive(st.PID)
 	}
+	ours := p != nil // a pid from before the hub restarted may belong to another program by now
 	if !exited() {
+		ours = true
 		_ = signalGroup(st.PID, syscall.SIGTERM)
 		deadline := time.Now().Add(10 * time.Second)
 		for !exited() && time.Now().Before(deadline) {
 			time.Sleep(100 * time.Millisecond)
 		}
-		if !exited() {
-			_ = signalGroup(st.PID, syscall.SIGKILL)
-		}
+	}
+	if ours { // the app if it ignored that, and helpers it left behind
+		_ = signalGroup(st.PID, syscall.SIGKILL)
 	}
 	r.unmountAll(st.Mounts)
 	return os.Remove(filepath.Join(base, "state.json"))

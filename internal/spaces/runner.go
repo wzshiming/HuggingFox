@@ -4,16 +4,20 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 )
 
 // job is one start of a Space, handed to a runner once its files are fetched and its card is parsed.
 type job struct {
 	id, sub, sha string
-	dir          string // the Space's files at sha; the runner may move it
+	committed    time.Time // when sha was committed; zero when unknown
+	dir          string    // the Space's files at sha; the runner may move it
 	files        []string
 	card         Card
 	mounts       []Mount
 	log          io.Writer // build output, shown on the Space page
+	lowMemory    bool      // the models fit only in the precision they are stored in
+	warnings     []string  // what the runner found missing; shown on the Space page
 }
 
 // instance is a started Space: ref names it to the runner, addr is where its app listens,

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,13 +32,87 @@ func fakeUV(t *testing.T) (uv, calls string) {
 echo "$*" >> ` + calls + `
 if [ "$1" = venv ]; then
   for last; do :; done
-  mkdir -p "$last/bin" && ln -s ` + python + ` "$last/bin/python"
+  rm -rf "$last" && mkdir -p "$last/bin" && ln -s ` + python + ` "$last/bin/python"
 fi
 `
 	if err := os.WriteFile(uv, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return uv, calls
+}
+
+// fakeIndex is a package index that dates gradio 5.0.0 to 2024-10-09.
+func fakeIndex(t *testing.T) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"files":[{"filename":"gradio-5.0.0-py3-none-any.whl","upload-time":"2024-10-09T15:00:00.123Z"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// A Space whose packages do not resolve as of its last commit gets newer ones; when none do, uv's reason is shown.
+func TestHostRunnerResolvesAgain(t *testing.T) {
+	uv, calls := fakeUV(t)
+	hub := fakeHubFiles(t, map[string]string{
+		"README.md": "---\nsdk: gradio\nsdk_version: 5.0.0\n---\n",
+		"app.py":    "import time\ntime.sleep(60)\n",
+	})
+	newManager := func(fails string) *Manager {
+		script, _ := os.ReadFile(uv)
+		wrapped := filepath.Join(t.TempDir(), "uv")
+		s := strings.Replace(string(script), "if [", "case \"$*\" in "+fails+") echo 'error: No solution found' >&2; exit 1;; esac\nif [", 1)
+		if err := os.WriteFile(wrapped, []byte(s), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m := NewManager(Config{WorkDir: t.TempDir(), BuildArgs: map[string]string{"PIP_INDEX_URL": fakeIndex(t)}}, hub)
+		m.rn.(*hostRunner).tools.found["uv"] = wrapped
+		t.Cleanup(func() { m.Pause(context.Background(), "alice/demo") })
+		return m
+	}
+	m := newManager("*--exclude-newer*")
+	m.Restart("alice/demo", false)
+	waitStage(t, m, "alice/demo", StageAppStarting)
+	data, _ := os.ReadFile(calls)
+	if n := strings.Count(string(data), "pip install"); n != 3 {
+		t.Errorf("%d installs, want 3 (as of the last commit, twice, then today's):\n%s", n, data)
+	}
+
+	m = newManager("*'pip install'*")
+	m.Restart("alice/demo", false)
+	if rt := waitStage(t, m, "alice/demo", StageBuildError, StageAppStarting); !strings.Contains(rt.ErrorMessage, "No solution found") {
+		t.Errorf("stage %s: %q", rt.Stage, rt.ErrorMessage)
+	}
+}
+
+// An app that never listens is stopped when its time is up, with its helpers, even one that ignores SIGTERM.
+func TestHostRunnerStopsWhatNeverListens(t *testing.T) {
+	uv, _ := fakeUV(t)
+	hub := fakeHubFiles(t, map[string]string{"README.md": "---\nsdk: gradio\n---\n", "app.py": `import signal, subprocess, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(subprocess.Popen(["sleep", "60"]).pid, flush=True)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+time.sleep(60)
+`})
+	work := t.TempDir()
+	m := NewManager(Config{WorkDir: work, StartupWait: time.Second}, hub)
+	m.rn.(*hostRunner).tools.found["uv"] = uv
+	m.Restart("alice/demo", false)
+	waitStage(t, m, "alice/demo", StageAppStarting)
+	var st hostState
+	if err := readJSON(filepath.Join(work, "host", "alice-demo", "state.json"), &st); err != nil {
+		t.Fatal(err)
+	}
+	waitStage(t, m, "alice/demo", StageRuntimeError)
+	out, _ := m.RunLog(context.Background(), "alice/demo")
+	helper, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("run log %q", out)
+	}
+	for deadline := time.Now().Add(5 * time.Second); pidAlive(st.PID) || pidAlive(helper); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the app still runs")
+		}
+	}
 }
 
 // A gradio Space runs as a process on the host, with a clean environment and the shim, and stops on pause.
@@ -55,16 +130,18 @@ http.server.HTTPServer((os.environ["GRADIO_SERVER_NAME"], int(os.environ["GRADIO
 		"README.md":        "---\nsdk: gradio\nsdk_version: 5.0.0\npython_version: '3.12'\n---\n",
 		"app.py":           app,
 		"requirements.txt": "numpy\n",
-		"packages.txt":     "ffmpeg\n",
+		"packages.txt":     "hfx-missing\n",
 	})
 	t.Setenv("HUGGINGFOX_TOKEN", "secret")
+	programs["hfx-missing"] = struct{ command, brew string }{"hfx-missing", "hfx-missing"}
+	t.Cleanup(func() { delete(programs, "hfx-missing") })
 	work := t.TempDir()
-	m := NewManager(Config{HubURL: "http://127.0.0.1:8080", URLTemplate: "http://{subdomain}.localhost:7860", WorkDir: work, CUDAShim: true}, hub)
+	m := NewManager(Config{HubURL: "http://127.0.0.1:8080", URLTemplate: "http://{subdomain}.localhost:7860", WorkDir: work, CUDAShim: true, BuildArgs: map[string]string{"PIP_INDEX_URL": fakeIndex(t)}}, hub)
 	m.rn.(*hostRunner).tools.found["uv"] = uv
 	m.watchEvery = 50 * time.Millisecond
 	t.Cleanup(func() { m.Pause(context.Background(), "alice/demo") })
 
-	m.Restart("alice/demo")
+	m.Restart("alice/demo", false)
 	rt := waitStage(t, m, "alice/demo", StageRunning, StageBuildError, StageRuntimeError, StageConfigError)
 	if rt.Stage != StageRunning {
 		t.Fatalf("stage %s: %s\n%s", rt.Stage, rt.ErrorMessage, m.BuildLog("alice/demo"))
@@ -79,7 +156,7 @@ http.server.HTTPServer((os.environ["GRADIO_SERVER_NAME"], int(os.environ["GRADIO
 		}
 	}
 	data, _ := os.ReadFile(calls)
-	for _, want := range []string{"venv --python 3.12 --seed", "-r requirements.txt", "gradio[oauth,mcp]==5.0.0 spaces huggingface_hub requests"} {
+	for _, want := range []string{"venv --python 3.12 --seed", "-requirements.txt gradio[oauth,mcp]==5.0.0 huggingface_hub requests setuptools<81", "--exclude-newer 2024-11-02", "--constraints", "--overrides"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("uv calls lack %q:\n%s", want, data)
 		}
@@ -105,6 +182,13 @@ http.server.HTTPServer((os.environ["GRADIO_SERVER_NAME"], int(os.environ["GRADIO
 		t.Errorf("no state.json: %v", err)
 	}
 
+	if files, _ := filepath.Glob(filepath.Join(work, "host", "alice-demo", "app", ".huggingfox-*")); len(files) > 0 {
+		t.Errorf("install files left in the app: %v", files)
+	}
+	if rt := m.Runtime("alice/demo"); len(rt.Warnings) != 1 || !strings.Contains(rt.Warnings[0], "hfx-missing") {
+		t.Errorf("warnings %q", rt.Warnings)
+	}
+
 	// A second hub adopts the running app.
 	m2 := NewManager(Config{WorkDir: work}, hub)
 	if err := m2.Reconcile(context.Background()); err != nil {
@@ -115,7 +199,7 @@ http.server.HTTPServer((os.environ["GRADIO_SERVER_NAME"], int(os.environ["GRADIO
 	}
 
 	// A restart with the same requirements reuses the venv.
-	m.Restart("alice/demo")
+	m.Restart("alice/demo", false)
 	waitStage(t, m, "alice/demo", StageRunning)
 	if !strings.Contains(m.BuildLog("alice/demo"), "Reusing the Python environment") {
 		t.Errorf("venv not reused:\n%s", m.BuildLog("alice/demo"))
@@ -140,14 +224,14 @@ func TestHostRunnerReportsExitsAndRefusesDocker(t *testing.T) {
 	})
 	m := NewManager(Config{WorkDir: t.TempDir(), StartupWait: 10 * time.Second}, hub)
 	m.rn.(*hostRunner).tools.found["uv"] = uv
-	m.Restart("alice/demo")
+	m.Restart("alice/demo", false)
 	rt := waitStage(t, m, "alice/demo", StageRuntimeError, StageRunning)
 	if rt.Stage != StageRuntimeError || !strings.Contains(rt.ErrorMessage, "exited with code 3") || !strings.Contains(rt.ErrorMessage, "boom") {
 		t.Errorf("stage %s: %q", rt.Stage, rt.ErrorMessage)
 	}
 
 	m = NewManager(Config{WorkDir: t.TempDir()}, fakeHubFiles(t, map[string]string{"README.md": "---\nsdk: docker\n---\n"}))
-	m.Restart("alice/demo")
+	m.Restart("alice/demo", false)
 	rt = waitStage(t, m, "alice/demo", StageConfigError, StageBuildError, StageRunning)
 	if rt.Stage != StageConfigError || !strings.Contains(rt.ErrorMessage, "docker Spaces are not supported") {
 		t.Errorf("docker Space on the host: %s %q", rt.Stage, rt.ErrorMessage)

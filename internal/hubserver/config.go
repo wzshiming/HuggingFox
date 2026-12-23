@@ -44,10 +44,11 @@ type Config struct {
 
 	// Spaces run as processes on this computer, each in its own uv-made Python environment, and are
 	// served by subdomain on SpacesAddr; an empty SpacesAddr turns them off.
-	SpacesAddr             string // listener of the app proxy that serves running Spaces by subdomain
-	SpacesURLTemplate      string // public app URL; {subdomain} is replaced
-	SpacesSandbox          bool   // on macOS, run each Space under sandbox-exec
-	SpacesCUDAShim         bool   // map CUDA calls to MPS or the CPU when there is no usable CUDA GPU
+	SpacesAddr             string        // listener of the app proxy that serves running Spaces by subdomain
+	SpacesURLTemplate      string        // public app URL; {subdomain} is replaced
+	SpacesSandbox          bool          // on macOS, run each Space under sandbox-exec
+	SpacesCUDAShim         bool          // map CUDA calls to MPS or the CPU when there is no usable CUDA GPU
+	SpacesIdleTimeout      time.Duration // how long a running Space without visitors keeps running; 0 means forever
 	SpacesPipIndexURL      string
 	SpacesPipExtraIndexURL string
 }
@@ -74,6 +75,7 @@ func DefaultConfig() Config {
 		SpacesURLTemplate:               "http://{subdomain}.localhost:7860",
 		SpacesCUDAShim:                  true,
 		SpacesSandbox:                   true,
+		SpacesIdleTimeout:               30 * time.Minute,
 	}
 }
 

@@ -27,7 +27,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		"-proxy-prefetch-concurrency", "2", "-proxy-pull-policy", "on-demand", "-proxy-download-cache-size", "1024", "-proxy-upload-cache-size", "512",
 		"-reconstruction-min-terms", "0", "-reconstruction-min-term-bytes", "4096", "-downloads-concurrency", "5",
 		"-spaces-sandbox=false", "-spaces-addr", ":9860", "-spaces-url-template", "https://{subdomain}.apps.example", "-spaces-cuda-shim=false",
-		"-spaces-pip-index-url", "https://pypi.example/simple", "-spaces-pip-extra-index-url", "https://download.pytorch.org/whl/cpu",
+		"-spaces-idle-timeout", "5m", "-spaces-pip-index-url", "https://pypi.example/simple", "-spaces-pip-extra-index-url", "https://download.pytorch.org/whl/cpu",
 	}, noEnv)
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestParseFlagsOverrides(t *testing.T) {
 		ProxyDownloadConcurrencyPerFile: 3, ProxyUploadConcurrencyPerFile: 5, ProxyMaxConcurrentIngests: 6, ProxyPrefetchConcurrency: 2,
 		ProxyPullPolicy: "on-demand", ProxyDownloadCacheSize: 1024, ProxyUploadCacheSize: 512,
 		ReconstructionMinTerms: 0, ReconstructionMinTermBytes: 4096, DownloadsConcurrency: 5,
-		SpacesSandbox: false, SpacesAddr: ":9860", SpacesURLTemplate: "https://{subdomain}.apps.example", SpacesCUDAShim: false,
+		SpacesSandbox: false, SpacesAddr: ":9860", SpacesURLTemplate: "https://{subdomain}.apps.example", SpacesCUDAShim: false, SpacesIdleTimeout: 5 * time.Minute,
 		SpacesPipIndexURL: "https://pypi.example/simple", SpacesPipExtraIndexURL: "https://download.pytorch.org/whl/cpu",
 	}
 	if cfg != want {

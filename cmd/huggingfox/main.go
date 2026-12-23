@@ -68,8 +68,9 @@ func parseFlags(args []string, lookupEnv func(string) (string, bool)) (hubserver
 	fs.StringVar(&cfg.SpacesURLTemplate, "spaces-url-template", cfg.SpacesURLTemplate, "Public URL of a running Space; {subdomain} is replaced, e.g. gradio-hello-world")
 	fs.BoolVar(&cfg.SpacesSandbox, "spaces-sandbox", cfg.SpacesSandbox, "On macOS, run each Space under sandbox-exec: writes stay in its own directory and the user's credentials are hidden")
 	fs.BoolVar(&cfg.SpacesCUDAShim, "spaces-cuda-shim", cfg.SpacesCUDAShim, "Map CUDA calls (.cuda(), torch.autocast(\"cuda\")) to Apple's MPS, or the CPU, when there is no usable CUDA GPU")
-	fs.StringVar(&cfg.SpacesPipIndexURL, "spaces-pip-index-url", cfg.SpacesPipIndexURL, "PIP_INDEX_URL for installing Space requirements")
-	fs.StringVar(&cfg.SpacesPipExtraIndexURL, "spaces-pip-extra-index-url", cfg.SpacesPipExtraIndexURL, "PIP_EXTRA_INDEX_URL for installing Space requirements, e.g. https://download.pytorch.org/whl/cpu for CPU-only torch on Linux")
+	fs.DurationVar(&cfg.SpacesIdleTimeout, "spaces-idle-timeout", cfg.SpacesIdleTimeout, "Put a running Space to sleep after this long without visitors, to free its memory; a visit starts it again. 0 keeps Spaces running")
+	fs.StringVar(&cfg.SpacesPipIndexURL, "spaces-pip-index-url", cfg.SpacesPipIndexURL, "Package index for installing Space requirements, e.g. a PyPI mirror; it then also serves PyTorch")
+	fs.StringVar(&cfg.SpacesPipExtraIndexURL, "spaces-pip-extra-index-url", cfg.SpacesPipExtraIndexURL, "Another package index for installing Space requirements. CPU-only PyTorch needs none: Linux computers without a GPU get it by default")
 	var envErr error
 	fs.VisitAll(func(f *flag.Flag) {
 		name := "HUGGINGFOX_" + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))

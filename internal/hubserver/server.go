@@ -457,6 +457,7 @@ func newSpaces(ctx context.Context, cfg Config, hubHandler http.Handler) (*space
 		BuildArgs:   map[string]string{},
 		CUDAShim:    cfg.SpacesCUDAShim,
 		Sandbox:     cfg.SpacesSandbox,
+		IdleTimeout: cfg.SpacesIdleTimeout,
 	}
 	if cfg.SpacesPipIndexURL != "" {
 		scfg.BuildArgs["PIP_INDEX_URL"] = cfg.SpacesPipIndexURL

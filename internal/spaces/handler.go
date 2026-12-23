@@ -89,7 +89,7 @@ func (m *Manager) handleRestart(w http.ResponseWriter, r *http.Request) {
 		respond(w, fmt.Errorf("Space %s: %w", id, err), status)
 		return
 	}
-	respond(w, m.Restart(id), http.StatusOK)
+	respond(w, m.Restart(id, r.URL.Query().Get("force") == "true"), http.StatusOK)
 }
 
 func (m *Manager) handlePause(w http.ResponseWriter, r *http.Request) {
@@ -180,13 +180,25 @@ func (m *Manager) AppProxy() http.Handler {
 			host = h
 		}
 		sub, _, _ := strings.Cut(host, ".")
-		id, addr, ok := m.target(strings.ToLower(sub))
+		sub = strings.ToLower(sub)
+		id, addr, done, ok := m.visit(sub)
 		if !ok {
+			// A visit wakes a sleeping Space, and waits for one that is starting.
+			switch m.wake(sub) {
+			case StageBuilding, StageAppStarting:
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Retry-After", "3")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprint(w, `<!doctype html><meta http-equiv="refresh" content="3"><title>Space starting</title><p>This Space is starting. This page reloads until it is ready.</p>`)
+				return
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprintf(w, "<!doctype html><title>Space not running</title><p>No running Space answers at <code>%s</code>. Start it from its page on the hub.</p>", html.EscapeString(r.Host))
 			return
 		}
+		defer done()
 		proxy := &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(&url.URL{Scheme: "http", Host: addr})

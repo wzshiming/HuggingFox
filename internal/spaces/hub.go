@@ -3,6 +3,7 @@ package spaces
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // handlerTransport serves requests from an in-process handler, streaming the body through a pipe.
@@ -60,11 +62,12 @@ func (w *pipeWriter) Write(p []byte) (int, error) {
 
 // hubClient reads repositories through the hub's own HTTP API, so mirrors pull and LFS resolves as for any client.
 type hubClient struct {
-	client *http.Client
+	client     *http.Client
+	retryAfter time.Duration // before the first retry of a failed download; doubles each time
 }
 
 func newHubClient(h http.Handler) *hubClient {
-	return &hubClient{client: &http.Client{Transport: handlerTransport{h}}}
+	return &hubClient{client: &http.Client{Transport: handlerTransport{h}}, retryAfter: 2 * time.Second}
 }
 
 func (c *hubClient) get(ctx context.Context, path string) (*http.Response, error) {
@@ -118,6 +121,15 @@ func (c *hubClient) revision(ctx context.Context, repoType, id, ref string) (str
 	return info.SHA, nil
 }
 
+// committed returns when a commit of a repository was made, zero when the hub does not say.
+func (c *hubClient) committed(ctx context.Context, repoType, id, sha string) time.Time {
+	var commits []struct{ Date time.Time }
+	if err := c.getJSON(ctx, "/api/"+repoType+"/"+escapeID(id)+"/commits/"+url.PathEscape(sha)+"?limit=1", &commits); err != nil || len(commits) == 0 {
+		return time.Time{}
+	}
+	return commits[0].Date
+}
+
 type treeEntry struct {
 	Type string `json:"type"`
 	Path string `json:"path"`
@@ -164,6 +176,19 @@ func escapePath(p string) string {
 
 func (c *hubClient) downloadFile(ctx context.Context, path, dst string) error {
 	res, err := c.get(ctx, path)
+	// A mirror's source limits request rates; a Space of many files must wait rather than fail.
+	for wait := c.retryAfter; err != nil && wait <= 16*c.retryAfter; wait *= 2 {
+		var he *hubError
+		if !errors.As(err, &he) || (he.Status != http.StatusTooManyRequests && he.Status < http.StatusBadGateway) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		res, err = c.get(ctx, path)
+	}
 	if err != nil {
 		return err
 	}
