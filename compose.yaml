@@ -1,0 +1,25 @@
+services:
+  huggingfox:
+    build: .
+    # Every flag can be set as HUGGINGFOX_<FLAG>; overrides such as compose.mirror.yaml add their
+    # own variables, so they combine with -f.
+    # Spaces run inside this container as processes, at http://<owner>-<name>.localhost:7860; on a Mac,
+    # run the native binary instead (make build-darwin) so they can use the Apple GPU.
+    environment:
+      HUGGINGFOX_DATA: /data
+      HUGGINGFOX_HOST_URL: ${HUB_PUBLIC_URL:-http://localhost:${WEB_PORT:-8080}}
+      # Sign-in credentials, from the shell or .env (e.g. HUGGINGFOX_TOKEN=secret docker compose up):
+      # the token is what the login page asks for; without a token or password nobody can sign in.
+      HUGGINGFOX_TOKEN: ${HUGGINGFOX_TOKEN:-}
+      HUGGINGFOX_USERNAME: ${HUGGINGFOX_USERNAME:-admin}
+      HUGGINGFOX_PASSWORD: ${HUGGINGFOX_PASSWORD:-}
+      HUGGINGFOX_SPACES_URL_TEMPLATE: http://{subdomain}.localhost:${SPACES_PORT:-7860}
+    ports:
+      - '${WEB_PORT:-8080}:8080'
+      - '${HFD_SSH_PORT:-2222}:2222'
+      - '${SPACES_PORT:-7860}:7860'
+    volumes:
+      - hfd-data:/data
+
+volumes:
+  hfd-data:
