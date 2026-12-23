@@ -30,7 +30,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # glibc, so the Pythons uv downloads and PyPI's wheels (torch, ...) run the Spaces started in this container.
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# git, ffmpeg and the libraries below are what Spaces most often need beside their Python packages.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git ffmpeg libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/huggingfox /usr/local/bin/huggingfox
 EXPOSE 8080 2222 7860
 ENTRYPOINT ["/usr/local/bin/huggingfox"]
